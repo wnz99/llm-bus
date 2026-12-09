@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from llm_bus import maintenance
 from llm_bus.cli.app import host_identity, main
+from llm_bus.cli.hooks import agy_endpoint
 from llm_bus.hosts.hooks import AGY_ALLOW_RULE, settings_kind
 from llm_bus.hosts.processes import HostProcess
 from llm_bus.hosts.restore import restore_bus_settings
 from llm_bus.hosts.settings import configure_hosts, snapshot_host_settings
 from llm_bus.mailbox.models import SenderContext
+from llm_bus.mailbox.schema import SCHEMA_VERSION
 from llm_bus.mailbox.store import Store
+from llm_bus.wake.adapters import AgyEndpoint
 from llm_bus.wake.dispatch import dispatch_pending
-from tests.support import hook_input
+from tests.support import fake_agy_server, hook_input
 
 from .support import settings_paths
 
@@ -137,6 +142,137 @@ def test_agy_shell_whoami(
     monkeypatch.chdir(project)
     assert main(["--format", "json", "whoami"]) == 0
     assert ADDRESS in capsys.readouterr().out
+
+
+TOKEN = "csrf-secret-value"  # noqa: S105 - test value
+
+
+def _agy_shell(
+    monkeypatch: pytest.MonkeyPatch, project: Path, ls_address: str, token: str = TOKEN
+) -> None:
+    monkeypatch.setattr("llm_bus.cli.app.nearest_host", lambda: ("agy", AGY_HOST))
+    monkeypatch.setattr("llm_bus.cli.app.host_process", _agy_host)
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", CONVERSATION)
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", ls_address)
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", token)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.chdir(project)
+
+
+def test_agy_shell_command_enables_language_server_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, project = _registered(tmp_path, monkeypatch)
+    _agy_hook(monkeypatch, "SessionStart", project)
+    capsys.readouterr()
+    store = Store(path)
+    assert store.agy_endpoint(ADDRESS) is None
+    with fake_agy_server() as server:
+        _agy_shell(monkeypatch, project, server.address)
+        assert main(["--format", "json", "list"]) == 0
+        assert TOKEN not in capsys.readouterr().out
+        assert store.agy_endpoint(ADDRESS) == AgyEndpoint(server.address, TOKEN)
+        # A later hook on the same agy process has no endpoint and keeps the recorded one.
+        _agy_hook(monkeypatch, "PreInvocation", project, invocationNum=0, initialNumSteps=3)
+        capsys.readouterr()
+        sent = store.send(SenderContext("claude", "peer", str(project)), ADDRESS, "secret body")
+        wake = dispatch_pending(store, ADDRESS, trigger_id=sent["id"])
+    assert wake == {"status": "requested", "via": "Antigravity language server"}
+    (request,) = server.requests
+    assert request.token == TOKEN
+    assert request.body == {
+        "cascadeId": CONVERSATION,
+        "items": [
+            {
+                "text": f"llm-bus message #{sent['id']} from claude:peer. "
+                "Read and handle it with `llm-bus inbox`."
+            }
+        ],
+        "deliveryStrategy": "MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE",
+    }
+    assert "secret body" not in json.dumps(request.body)
+
+
+def test_agy_endpoint_cleared_by_new_host_process_or_session_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, project = _registered(tmp_path, monkeypatch)
+    _agy_shell(monkeypatch, project, "localhost:5387")
+    assert main(["--format", "json", "whoami"]) == 0
+    store = Store(path)
+    assert store.agy_endpoint(ADDRESS) == AgyEndpoint("localhost:5387", TOKEN)
+
+    # The conversation resumed in a new agy process: its old server and token are gone.
+    resumed = HostProcess(6262, "Fri Nov 27 10:00:00 2026")
+
+    def resumed_host(_kind: str) -> HostProcess:
+        return resumed
+
+    monkeypatch.setattr("llm_bus.cli.hooks.host_process", resumed_host)
+    _agy_hook(monkeypatch, "PreInvocation", project, invocationNum=0, initialNumSteps=9)
+    capsys.readouterr()
+    assert store.agy_endpoint(ADDRESS) is None
+    sent = store.send(SenderContext("claude", "peer", str(project)), ADDRESS, "body")
+    assert dispatch_pending(store, ADDRESS, trigger_id=sent["id"])["status"] == "unsupported"
+
+    assert main(["--format", "json", "whoami"]) == 0
+    assert store.agy_endpoint(ADDRESS) is not None
+    _agy_hook(monkeypatch, "SessionEnd", project)
+    assert store.agy_endpoint(ADDRESS) is None
+
+
+def test_agy_endpoint_needs_no_schema_change_and_ignores_malformed_rows(tmp_path: Path) -> None:
+    # Upgrades and rollbacks between releases need no mailbox migration.
+    store = Store(tmp_path / "bus.sqlite3")
+    store.register("agy", CONVERSATION, str(tmp_path), agy_endpoint=AgyEndpoint("[::1]:1", TOKEN))
+    assert store.agy_endpoint(ADDRESS) == AgyEndpoint("[::1]:1", TOKEN)
+    # Readers of the Claude socket in this column never see the Antigravity token.
+    assert store.messaging_socket(ADDRESS) is None
+    with closing(sqlite3.connect(store.path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        for stored in ("not json", "[]", '{"address": "[::1]:1"}', '{"address": 1, "token": "t"}'):
+            db.execute(
+                "UPDATE agents SET messaging_socket = ? WHERE address = ?", (stored, ADDRESS)
+            )
+            db.commit()
+            assert store.agy_endpoint(ADDRESS) is None
+    # A release without Antigravity wake re-registering clears it; the wake then degrades.
+    with closing(sqlite3.connect(store.path)) as db:
+        db.execute("UPDATE agents SET messaging_socket = NULL WHERE address = ?", (ADDRESS,))
+        db.commit()
+    assert store.agy_endpoint(ADDRESS) is None
+
+
+def test_agy_hook_marks_wake_for_acknowledged_message_as_noop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The idle-queued wake can start a turn after the agent already handled the message.
+    path, project = _registered(tmp_path, monkeypatch)
+    _agy_hook(monkeypatch, "SessionStart", project)
+    capsys.readouterr()
+    store = Store(path)
+    sent = store.send(SenderContext("claude", "peer", str(project)), ADDRESS, "body")
+    store.acknowledge(ADDRESS, [sent["id"]])
+    notice = (
+        f"llm-bus message #{sent['id']} from claude:peer. Read and handle it with `llm-bus inbox`."
+    )
+    _agy_hook(monkeypatch, "PreInvocation", project, invocationNum=0, lastUserInput=notice)
+    assert "No action is needed" in _injected(capsys.readouterr().out)
+
+
+def test_agy_endpoint_requires_own_loopback_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", CONVERSATION)
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", TOKEN)
+    assert agy_endpoint("agy", CONVERSATION) == AgyEndpoint("127.0.0.1:5387", TOKEN)
+    # A Claude or Codex session started inside agy inherits its variables but is not agy.
+    assert agy_endpoint("claude", CONVERSATION) is None
+    assert agy_endpoint("agy", "other-conversation") is None
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "attacker.example:5387")
+    assert agy_endpoint("agy", CONVERSATION) is None
+    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:5387")
+    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+    assert agy_endpoint("agy", CONVERSATION) is None
 
 
 def _agy_folders(tmp_path: Path) -> tuple[Path, Path]:

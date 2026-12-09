@@ -187,10 +187,29 @@ draft. No terminal input is sent, no messaging tokens are stored, and
 `herdr agent prompt` is never used. Missing sockets and Windows named pipes
 return `unsupported`; unreachable sockets return `failed`.
 
-Gemini CLI and Antigravity (`agy`) report pending messages on the recipient's
-next turn. Sends store the message and return `wake.status: unsupported`. This
-also applies inside Herdr, where prompt submission targets a pane that can
-change sessions and can submit an unfinished prompt.
+Antigravity (`agy`) uses its local language server's `SendUserCascadeMessage`
+call with the `WHEN_IDLE` delivery strategy, so the notice starts the next turn
+once the conversation is idle and never interrupts a running one. Antigravity
+gives the server address and CSRF token (`ANTIGRAVITY_LS_ADDRESS`,
+`ANTIGRAVITY_CSRF_TOKEN`) to its shell tools only, not to hooks. Any `llm-bus`
+command the agent runs from its own shell, such as the session-start `list`,
+records them for that conversation. Only loopback `host:port` addresses are
+accepted, environment proxies and redirects are never used, and the token stays
+in the private bus database: it is never printed or sent to a relay. The
+endpoint is kept in the existing `messaging_socket` column, so upgrading or rolling back needs no
+mailbox migration; an older release's hook may clear it, and wakes then return
+`unsupported` until the session runs a bus command again. It is cleared when the
+session ends or a hook reports a different `agy` process, so a resumed
+conversation returns `unsupported` until it runs a bus command again. An
+unreachable server or rejected token returns `failed`; the message stays
+pending for the next turn hook. As with Codex, a wake that starts a turn after
+the agent already acknowledged its message is reported as needing no action.
+The call is undocumented and may change.
+
+Gemini CLI reports pending messages on the recipient's next turn. Sends store
+the message and return `wake.status: unsupported`. This also applies inside
+Herdr, where prompt submission targets a pane that can change sessions and can
+submit an unfinished prompt.
 
 The wake notice contains the bus message ID and sender address, never its body.
 Claude may label its approval dialog “Another Claude session”; that label does

@@ -13,12 +13,20 @@ from llm_bus.coordination.decisions import record_turn
 from llm_bus.errors import BusError
 from llm_bus.hosts.processes import host_process
 from llm_bus.hosts.sessions import is_subagent
-from llm_bus.wake.adapters import contains_wake_notice, parse_wake_notice
+from llm_bus.wake.adapters import (
+    AgyEndpoint,
+    agy_loopback,
+    contains_wake_notice,
+    parse_wake_notice,
+)
 
 if TYPE_CHECKING:
     from llm_bus.mailbox.store import Store
 
 CLAUDE_SOCKET_ENV = "CLAUDE_CODE_MESSAGING_SOCKET"
+AGY_CONVERSATION_ENV = "ANTIGRAVITY_CONVERSATION_ID"
+AGY_LS_ADDRESS_ENV = "ANTIGRAVITY_LS_ADDRESS"
+AGY_CSRF_TOKEN_ENV = "ANTIGRAVITY_CSRF_TOKEN"  # noqa: S105 - variable name, not a secret
 # Gemini's BeforeAgent and Antigravity's PreInvocation run where Claude and Codex run
 # UserPromptSubmit.
 PROMPT_EVENTS = {
@@ -132,8 +140,10 @@ def hook(store: Store, kind: str) -> None:
         )
         record_turn(store, agent_address, owner_started=owner_started)
     count = store.pending_count(agent_address, limit=HOOK_COUNT_LIMIT)
+    # Codex and Antigravity queue a wake until the session is idle, so the turn it starts can
+    # come after the agent already handled the message.
     if (
-        kind == "codex"
+        kind in {"codex", AGY}
         and event == "UserPromptSubmit"
         and count == 0
         and _acknowledged_wake(store, agent_address, prompt)
@@ -162,3 +172,18 @@ def _emit(kind: str, event: str, notice: str) -> None:
 
 def claude_socket(kind: str) -> str | None:
     return os.environ.get(CLAUDE_SOCKET_ENV) if kind == "claude" else None
+
+
+def agy_endpoint(kind: str, session_id: str) -> AgyEndpoint | None:
+    """The language server of the Antigravity session whose own shell tool runs this command.
+
+    Antigravity gives these only to its shell tools, never to hooks. A shell that inherited
+    them from another conversation, or a host started inside Antigravity, reports nothing.
+    """
+    if kind != AGY or os.environ.get(AGY_CONVERSATION_ENV) != session_id:
+        return None
+    address = os.environ.get(AGY_LS_ADDRESS_ENV, "")
+    token = os.environ.get(AGY_CSRF_TOKEN_ENV, "")
+    if not token or not agy_loopback(address):
+        return None
+    return AgyEndpoint(address, token)

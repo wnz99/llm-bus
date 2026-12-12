@@ -216,6 +216,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901, PLR0912 - com
             else:
                 result = llm_bus.coordination.cli.run(store, args, f"{kind}:{session_id}", project)
         elif command == "send":
+            if (endpoint := agy_endpoint(kind, session_id)) is not None:
+                store.register(
+                    kind, session_id, project, host=host_process(kind), agy_endpoint=endpoint
+                )
             result = send(store, args, SenderContext(kind, session_id, project))
         else:
             agent_address = store.register(

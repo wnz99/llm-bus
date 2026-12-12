@@ -191,18 +191,19 @@ Antigravity (`agy`) uses its local language server's `SendUserCascadeMessage`
 call with the `WHEN_IDLE` delivery strategy, so the notice starts the next turn
 once the conversation is idle and never interrupts a running one. Antigravity
 gives the server address and CSRF token (`ANTIGRAVITY_LS_ADDRESS`,
-`ANTIGRAVITY_CSRF_TOKEN`) to its shell tools only, not to hooks. Any `llm-bus`
-command the agent runs from its own shell, such as the session-start `list`,
-records them for that conversation. Only loopback `host:port` addresses are
+`ANTIGRAVITY_CSRF_TOKEN`) to its shell tools only, not to hooks. Running
+`llm-bus list`, `whoami`, or `send` from the agent's own shell records them
+for that conversation. Only loopback `host:port` addresses are
 accepted, environment proxies and redirects are never used, and the token stays
 in the private bus database: it is never printed or sent to a relay. The
 endpoint is kept in the existing `messaging_socket` column, so upgrading or rolling back needs no
 mailbox migration; an older release's hook may clear it, and wakes then return
-`unsupported` until the session runs a bus command again. It is cleared when the
-session ends or a hook reports a different `agy` process, so a resumed
-conversation returns `unsupported` until it runs a bus command again. An
-unreachable server or rejected token returns `failed`; the message stays
-pending for the next turn hook. As with Codex, a wake that starts a turn after
+`unsupported` until the session registers again. A hook that reports a
+different `agy` process clears the old endpoint. A resumed conversation then
+returns `unsupported` until it registers again. Antigravity currently exposes
+no session-end hook, so exiting can leave the endpoint stored. An unreachable
+server or rejected token returns `failed` and the message stays pending for the
+next turn hook. As with Codex, a wake that starts a turn after
 the agent already acknowledged its message is reported as needing no action.
 The call is undocumented and may change.
 

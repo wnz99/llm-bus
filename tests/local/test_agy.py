@@ -159,6 +159,20 @@ def _agy_shell(
     monkeypatch.chdir(project)
 
 
+def test_agy_send_registers_endpoint_on_first_shell_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, project = _registered(tmp_path, monkeypatch)
+    store = Store(path)
+    recipient = store.register("gemini", "peer", str(project))
+    _agy_shell(monkeypatch, project, "localhost:5387")
+
+    assert main(["--format", "json", "send", recipient, "--body", "hello"]) == 0
+
+    assert store.agy_endpoint(ADDRESS) == AgyEndpoint("localhost:5387", TOKEN)
+    assert TOKEN not in capsys.readouterr().out
+
+
 def test_agy_shell_command_enables_language_server_wake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

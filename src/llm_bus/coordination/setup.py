@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,8 +29,9 @@ DEFAULT_MINUTES = 5
 MODE_STEP = (
     "Ask Unattended first through the native question UI, before discovery and setup choices. "
     "Offer unattended or guided. Unattended preselects eligible gates, flags and project "
-    "execution; retain every individual permission control. Confirm the exact objective "
-    "revision, finite ticket set, completion condition, deadline and final permissions. "
+    "execution; leave merge-admin off until the owner explicitly selects it. "
+    "Confirm the exact objective revision, finite ticket set, completion condition "
+    "and final permissions. "
     "Activation requires a verified direct owner turn; recognized wakes deny it. When "
     "host context is absent, use the interactive owner terminal setup."
 )
@@ -103,6 +103,8 @@ def _items(branch: str | None) -> list[str]:
 def profile(cwd: str) -> dict[str, object]:
     """Default setup for an agent to confirm with the owner; stores nothing."""
     branch, source = detect_integration_branch(cwd)
+    gates = _items(branch)
+    admin = [f"merge-admin:{branch}"] if branch is not None else []
     flags = [] if branch is None else [delegation.AUTO_MERGE]
     flags += [delegation.OWNER_DECISIONS, delegation.DECISION_DEFAULTS]
     return {
@@ -112,25 +114,27 @@ def profile(cwd: str) -> dict[str, object]:
             "default": "unattended",
         },
         "unattended": {
-            "permissions": _items(branch) + flags + [delegation.PROJECT_EXECUTION],
+            "permissions": [gate for gate in gates if gate not in admin]
+            + flags
+            + [delegation.PROJECT_EXECUTION],
+            "opt_in_permissions": admin,
             "scope": [
                 "objective revision",
                 "finite tickets",
                 "completion condition",
                 "completion proof",
-                "deadline",
             ],
             "completion_proofs": ["reviewed-pr", "merged-pr"],
             "activate": "llm-bus coordination unattended PROJECT --setup",
             "guided_activation": (
                 "Append --unattended --ticket TICKET ... --completion CONDITION "
-                "--completion-proof reviewed-pr --expires-at ISO "
+                "--completion-proof reviewed-pr "
                 "--permission ITEM ... --confirm to the confirmed coordinate command. "
                 "Include --project-execution only when selected. Missing owner-turn context "
                 "requires owner terminal setup instead."
             ),
         },
-        "delegate": _items(branch),
+        "delegate": gates,
         "flags": flags,
         "integration_branch": {"name": branch, "source": source},
         "floor": list(delegation.FLOOR),
@@ -173,6 +177,12 @@ def profile(cwd: str) -> dict[str, object]:
 def _gate_enabled(answer: str) -> bool:
     """Default profile is the fullest delegation: Enter keeps the gate enabled."""
     return answer.strip().lower() in {"", "y", YES}
+
+
+def _permission_enabled(ask: Callable[[str], str], question: str, *, opt_in: bool) -> bool:
+    if opt_in:
+        return ask(f"{question} yes/[no]: ").strip().lower() in {"y", YES}
+    return _gate_enabled(ask(f"{question} [yes]/no: "))
 
 
 def _default_minutes(ask: Callable[[str], str]) -> int | None:
@@ -242,7 +252,9 @@ def run_wizard(  # noqa: PLR0913 - explicit inputs
         [
             f"{gate}:{branch}"
             for gate in delegation.GATES
-            if _gate_enabled(ask(f"Delegate {gate}? [yes]/no: "))
+            if _permission_enabled(
+                ask, f"Delegate {gate}?", opt_in=unattended and gate == "merge-admin"
+            )
         ]
         if branch
         else []
@@ -337,7 +349,6 @@ def _run_answers(
         "completion": ask("Completion condition: ").strip(),
         "completion_proof": ask("Completion proof [reviewed-pr]/merged-pr: ").strip()
         or "reviewed-pr",
-        "expires_at": ask("Run deadline (ISO timestamp with timezone): ").strip(),
         "permission": permissions,
         "confirm": True,
     }
@@ -348,9 +359,8 @@ def _review_run(say: Callable[[str], None], args: dict[str, object]) -> None:
     say(f"{TICKETS_REVIEW}{args['ticket']}")
     say(f"Completion condition: {args['completion']}")
     say(f"Completion proof: {args.get('completion_proof', 'reviewed-pr')}")
-    say(f"Deadline: {args['expires_at']}")
     say(f"Run permissions: {args['permission']}")
-    say("Completion, expiry, revocation, or objective/generation changes end run authority.")
+    say("Completion, revocation, or objective/generation changes end run authority.")
 
 
 def run_activation_wizard(  # noqa: PLR0913 - explicit terminal inputs
@@ -375,7 +385,11 @@ def run_activation_wizard(  # noqa: PLR0913 - explicit terminal inputs
         revision = runs.objective_revision(db, record)
         binding = (record["generation"], record["coordinator"], revision)
     permissions = [
-        item for item in project.items() if _gate_enabled(ask(f"Run permission {item}? [yes]/no: "))
+        item
+        for item in project.items()
+        if _permission_enabled(
+            ask, f"Run permission {item}?", opt_in=item.startswith("merge-admin:")
+        )
     ]
     args = _run_answers(ask, objective, permissions)
     with mailbox.transaction() as db:
@@ -386,7 +400,7 @@ def run_activation_wizard(  # noqa: PLR0913 - explicit terminal inputs
             runs.objective_revision(db, record),
         ) != binding:
             raise BusError("Project binding changed during review; restart owner setup")
-        preview = runs.scope_selection(db, record, args, now=datetime.now(UTC))
+        preview = runs.scope_selection(db, record, args)
     say(f"Project: {label}; coordinator: {record['coordinator']}")
     say(f"Objective revision: {preview['objective_revision']}; objective: {objective}")
     _review_run(say, args)
@@ -404,6 +418,6 @@ def run_activation_wizard(  # noqa: PLR0913 - explicit terminal inputs
             runs.objective_revision(db, record),
         ) != binding:
             raise BusError("Project binding changed during review; restart owner setup")
-        if runs.scope_selection(db, record, args, now=datetime.now(UTC)) != preview:
+        if runs.scope_selection(db, record, args) != preview:
             raise BusError("Permission settings changed during review; restart owner setup")
         return runs.activate(db, record, args, identity, terminal=True)

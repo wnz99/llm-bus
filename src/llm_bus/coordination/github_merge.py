@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, cast
 
 from llm_bus.coordination import delivery, recovery, run_actions, store
 from llm_bus.coordination import runs as run_lifetime
-from llm_bus.coordination.models import REPOSITORY, Approval, timestamp
+from llm_bus.coordination.models import MERGE_OPERATIONS, REPOSITORY, Approval, timestamp
 from llm_bus.errors import BusError
 from llm_bus.routing import routing_scope
 
@@ -32,6 +32,7 @@ GH_REPO_OVERRIDE = "GH_REPO"
 GIT_ENV_PREFIX = "GIT_"
 OPEN = "OPEN"
 APPROVED = "APPROVED"
+REVIEW_REQUIRED = "REVIEW_REQUIRED"
 SUCCESS = "SUCCESS"
 MERGED = "MERGED"
 CHECKS_DENIED = "Merge denied: required checks missing, pending, failed or unknown"
@@ -111,24 +112,26 @@ def _gh(cwd: str, *args: str) -> object:
 
 def _approval(
     db: Connection, scope: str, label: str, actor: str, message_id: int
-) -> tuple[dict[str, object], Approval, list[str]]:
+) -> tuple[dict[str, object], Approval, list[str], bool]:
     record = store.project(db, scope, label)
     row = cast(
         "tuple[str] | None",
         db.execute("SELECT recipient FROM messages WHERE id=?", (message_id,)).fetchone(),
     )
     evidence = delivery.verification(db, message_id)
+    operation = evidence.get("operation") if evidence is not None else None
     if (  # pylint: disable=too-many-boolean-expressions
         row != (actor,)
         or evidence is None
         or evidence.get("verified") is not True
-        or evidence.get("operation") != "approve-merge"
+        or not isinstance(operation, str)
+        or operation not in MERGE_OPERATIONS
         or evidence.get("run_id") is None
         or evidence.get("project_id") != record["project_id"]
         or evidence.get("generation") != record["generation"]
     ):
         raise BusError("Merge denied: no current caller-bound unattended approval")
-    approval = Approval.parse(evidence.get("approval"), "approve-merge")
+    approval = Approval.parse(evidence.get("approval"), operation)
     if approval.record_id is None:
         raise BusError("Merge denied: independent gate record required")
     gate = cast(
@@ -145,10 +148,10 @@ def _approval(
         or not all(isinstance(check, str) for check in cast("list[object]", checks))
     ):
         raise BusError("Merge denied: missing gate checks")
-    return record, approval, cast("list[str]", checks)
+    return record, approval, cast("list[str]", checks), operation == "approve-merge-admin"
 
 
-def _pr(cwd: str, repo: str, approval: Approval) -> None:
+def _pr(cwd: str, repo: str, approval: Approval, *, admin: bool) -> None:
     pr = _object(
         _gh(
             cwd,
@@ -167,8 +170,10 @@ def _pr(cwd: str, repo: str, approval: Approval) -> None:
         pr.get("baseRefName"),
         pr.get("headRefName"),
         pr.get("headRefOid"),
-        pr.get("reviewDecision"),
-    ) != (OPEN, False, approval.base, approval.branch, approval.head_sha, APPROVED):
+    ) != (OPEN, False, approval.base, approval.branch, approval.head_sha):
+        raise BusError("Merge denied: stale PR, head, base or review")
+    allowed_reviews = (APPROVED, REVIEW_REQUIRED) if admin else (APPROVED,)
+    if pr.get("reviewDecision") not in allowed_reviews:
         raise BusError("Merge denied: stale PR, head, base or review")
     reviews, author = _array(pr.get("reviews")), _object(pr.get("author"))
     if not isinstance(author.get("login"), str):
@@ -190,7 +195,7 @@ def _pr(cwd: str, repo: str, approval: Approval) -> None:
         raise BusError("Merge denied: no current independent review on exact head")
 
 
-def _live(cwd: str, approval: Approval, required: list[str]) -> str:
+def _live(cwd: str, approval: Approval, required: list[str], *, admin: bool = False) -> str:
     # pylint: disable=too-many-locals
     repository = _object(_gh(cwd, "repo", "view", "--json", "nameWithOwner"))
     repo = repository.get("nameWithOwner")
@@ -198,7 +203,7 @@ def _live(cwd: str, approval: Approval, required: list[str]) -> str:
         raise BusError("Merge denied: unsupported GitHub repository")
     if repo != approval.repository:
         raise BusError("Merge denied: wrong GitHub repository")
-    _pr(cwd, repo, approval)
+    _pr(cwd, repo, approval, admin=admin)
     checks = _array(
         _gh(
             cwd,
@@ -249,7 +254,7 @@ def _live(cwd: str, approval: Approval, required: list[str]) -> str:
         raise BusError("Merge denied: required checks not green on exact head")
     # Recheck the entire bound PR and review after all preceding provider waits.
     # Head matching at submission cannot pin the base or review state.
-    _pr(cwd, repo, approval)
+    _pr(cwd, repo, approval, admin=admin)
     return repo
 
 
@@ -259,14 +264,14 @@ def execute(  # noqa: PLR0913 - exact caller, repository and action binding
     """Reverify after provider waits, then submit only the exact approved head."""
     # pylint: disable=too-many-arguments,too-many-locals
     with mailbox.transaction() as db:
-        record, approval, required = _approval(db, scope, label, actor, message_id)
+        authorization = _approval(db, scope, label, actor, message_id)
+        record, approval, required, admin = authorization
     if routing_scope(cwd) != record["scope"]:
         raise BusError("Merge denied: wrong repository")
-    repo = _live(cwd, approval, required)
+    repo = _live(cwd, approval, required, admin=admin)
     with mailbox.transaction() as db:
         db.execute("BEGIN IMMEDIATE")
-        _record, current, current_required = _approval(db, scope, label, actor, message_id)
-        if current != approval or current_required != required:
+        if _approval(db, scope, label, actor, message_id) != authorization:
             raise BusError("Merge denied: approval changed during verification")
         bound = delivery.verification(db, message_id)
         if bound is None or not isinstance(bound.get("run_id"), str):
@@ -274,8 +279,7 @@ def execute(  # noqa: PLR0913 - exact caller, repository and action binding
         recovery.reserve_merge(db, approval, message_id, required, str(bound["run_id"]))
     with mailbox.transaction() as db:
         db.execute("BEGIN IMMEDIATE")
-        _record, current, current_required = _approval(db, scope, label, actor, message_id)
-        if current != approval or current_required != required:
+        if _approval(db, scope, label, actor, message_id) != authorization:
             raise BusError("Merge denied: approval changed during verification")
         # The short submission boundary serializes local revocation. A submitted
         # provider operation may finish after revocation; it cannot be recalled.
@@ -291,6 +295,7 @@ def execute(  # noqa: PLR0913 - exact caller, repository and action binding
                     "--merge",
                     "--match-head-commit",
                     str(approval.head_sha),
+                    *(["--admin"] if admin else []),
                 ],
                 cwd=cwd,
                 capture_output=True,

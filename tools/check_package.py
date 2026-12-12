@@ -98,8 +98,6 @@ def unattended_guidance(cli: Path, sandbox: Path, root: Path, environment: dict[
                 "package-1",
                 "--completion",
                 "Reviewed PR ready",
-                "--expires-at",
-                "2099-01-01T00:00:00Z",
                 "--permission",
                 "owner-decisions",
                 "--confirm",

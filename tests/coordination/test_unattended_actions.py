@@ -222,12 +222,12 @@ def test_direction_is_bound_at_admission_and_after_wait(project: Project) -> Non
         project.store.send(sender, WORKER, "Stale action", direction=direction)
 
 
-def test_merge_admin_and_missing_repository_are_denied(project: Project) -> None:
+def test_admin_without_run_permission_and_missing_repository_are_denied(project: Project) -> None:
     run_id = activate(project)
     record_id = submit(project)["record_id"]
     with pytest.raises(BusError, match="repository_binding_required"):
         accept(project, record_id, "--run-id", run_id)
-    with pytest.raises(BusError, match="unattended_admin_denied"):
+    with pytest.raises(BusError, match="unattended_authority_denied"):
         accept(
             project, record_id, "--run-id", run_id, "--repository", "owner/repository", "--admin"
         )
@@ -314,6 +314,68 @@ def test_merge_uses_exact_head_and_never_admin(project: Project, github: dict[st
             SHA,
         ]
     ]
+
+
+@pytest.mark.parametrize("review_present", [True, False])
+def test_admin_merge_requires_exact_head_review(
+    project: Project, github: dict[str, object], *, review_present: bool
+) -> None:
+    run_id = activate(
+        project, "--completion-proof", "merged-pr", "--permission", "merge-admin:develop"
+    )
+    pr = cast("dict[str, object]", github["pr"])
+    pr["reviewDecision"] = "REVIEW_REQUIRED"
+    if not review_present:
+        pr["reviews"] = []
+    result = accept(
+        project,
+        submit(project)["record_id"],
+        "--run-id",
+        run_id,
+        "--repository",
+        "owner/repository",
+        "--admin",
+    )
+    message_id = cast("int", result["message_id"])
+    if not review_present:
+        with pytest.raises(BusError, match="no current independent review"):
+            merge(project, message_id)
+        assert github["merge"] == []
+        return
+    assert merge(project, message_id)["status"] == "submitted"
+    assert github["merge"] == [
+        [
+            "/fixture/gh",
+            "pr",
+            "merge",
+            "42",
+            "--repo",
+            "owner/repository",
+            "--merge",
+            "--match-head-commit",
+            SHA,
+            "--admin",
+        ]
+    ]
+
+
+def test_legacy_run_cannot_gain_admin_merge_authority(project: Project) -> None:
+    run_id = activate(project, "--permission", "merge-admin:develop")
+    with project.store.transaction() as db:
+        db.execute(
+            "UPDATE coordination_runs SET expires_at='2099-01-01T00:00:00Z' WHERE run_id=?",
+            (run_id,),
+        )
+    with pytest.raises(BusError, match="unattended_authority_denied"):
+        accept(
+            project,
+            submit(project)["record_id"],
+            "--run-id",
+            run_id,
+            "--repository",
+            "owner/repository",
+            "--admin",
+        )
 
 
 @pytest.fixture(name="observation")
@@ -536,8 +598,6 @@ def test_reviewed_green_pr_completes_without_merge_and_rechecks_provider(
             TICKET,
             "--completion",
             "Reviewed PR ready",
-            "--expires-at",
-            "2099-01-01T00:00:00Z",
             "--permission",
             "owner-decisions",
             "--confirm",

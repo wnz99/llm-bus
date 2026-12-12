@@ -8,6 +8,7 @@ from typing import cast
 from llm_bus.coordination import delegation, run_actions, runs
 from llm_bus.coordination.models import (
     GATE_OPERATIONS,
+    MERGE_OPERATIONS,
     OPERATIONS,
     Approval,
     AuthorityDecision,
@@ -240,17 +241,16 @@ def _run_reason(  # noqa: PLR0913, PLR0911, C901 - explicit fail-closed action b
         permission = f"{GATE_OPERATIONS[direction.operation]}:{approval.base}"
         if (approval.ticket, approval.branch) != (direction.ticket, direction.branch):
             return "wrong_ticket"
-        if direction.operation == "approve-merge-admin":
-            return "unattended_admin_denied"
-        if direction.operation == "approve-merge" and approval.record_id is None:
-            return "independent_review_required"
-        if direction.operation == "approve-merge" and approval.repository is None:
-            return "repository_binding_required"
+        if direction.operation in MERGE_OPERATIONS:
+            if approval.record_id is None:
+                return "independent_review_required"
+            if approval.repository is None:
+                return "repository_binding_required"
     try:
         run_actions.require(
             db, record, sender, recipient, direction, permission=permission, now=now
         )
-        if direction.operation == "approve-merge" and approval is not None:
+        if direction.operation in MERGE_OPERATIONS and approval is not None:
             runs.require_active(
                 db, record, sender, run_id=direction.run_id, permission="auto-merge", now=now
             )

@@ -202,7 +202,6 @@ def test_exact_receipt_one_check_and_bounded_outcome(consent: Consent) -> None:
         ("actor_machine", "other-machine"),
         ("actor_session", OWNER),
         ("expires_at", "2000-01-01T00:00:00Z"),
-        ("expires_at", "2100-01-01T00:00:00Z"),
         ("plan_sha256", "f" * 64),
         ("run", str(uuid4())),
         ("generation", str(uuid4())),
@@ -215,6 +214,13 @@ def test_exact_receipt_one_check_and_bounded_outcome(consent: Consent) -> None:
 )
 def test_signed_but_invalid_binding_denied(consent: Consent, field: str, value: str) -> None:
     consent.payload[field] = value
+    with pytest.raises(BusError):
+        consent.reserve()
+
+
+def test_receipt_must_respect_legacy_run_deadline(consent: Consent) -> None:
+    with consent.project.store.transaction() as db:
+        db.execute("UPDATE coordination_runs SET expires_at='2097-01-01T00:00:00Z'")
     with pytest.raises(BusError):
         consent.reserve()
 

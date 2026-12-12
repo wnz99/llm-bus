@@ -15,6 +15,7 @@ GATE_OPERATIONS: dict[str, str] = {
     "approve-merge": "merge",
     "approve-merge-admin": "merge-admin",
 }
+MERGE_OPERATIONS = frozenset({"approve-merge", "approve-merge-admin"})
 MAX_LIFETIME = timedelta(hours=24)
 UUID_VERSION = 4
 BRANCH = re.compile(r"(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}")
@@ -169,7 +170,7 @@ class Approval:  # pylint: disable=too-many-instance-attributes
         branch_name(self.branch)
         branch_name(self.base)
         timestamp(self.expires_at)
-        merge = operation in {"approve-merge", "approve-merge-admin"}
+        merge = operation in MERGE_OPERATIONS
         if self.pr is not None and (type(self.pr) is not int or self.pr < 1):
             raise BusError("Invalid approval pull request")
         if (self.pr is not None) != merge:

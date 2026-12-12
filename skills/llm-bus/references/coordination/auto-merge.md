@@ -74,7 +74,9 @@ repository. The active run must include `auto-merge` and the exact merge
 target, and the worker must retain both in its current binding. The approval
 captures the exact ticket, worker claim and run. Dropping either permission,
 ending the run or changing the claim invalidates that approval at admission and
-every later exposure. Unattended acceptance refuses `--admin`.
+every later exposure. For an admin merge, the owner must explicitly delegate
+`merge-admin` for the target in the run, the worker must hold it, and the
+coordinator must pass `--admin` when accepting the record.
 
 The approved worker submits the merge through:
 
@@ -89,8 +91,10 @@ required checks confirmed against that exact commit. Missing, pending, failed,
 unknown or stale evidence denies submission. After querying checks, it rereads
 the full PR state and independent review in the bound repository, then checks
 local authority again. It uses `gh pr merge --merge --match-head-commit SHA`
-without an administrative bypass. Head matching pins only the head; the base,
-review or checks can still change between the final queries and submission.
+and appends `--admin` only for an authorized admin approval. Admin merges
+allow GitHub's `REVIEW_REQUIRED` decision when the exact head has an independent
+approval and the required checks pass. The base, review and checks can still
+change between the final queries and submission.
 Provider access and repository rules can still deny the merge. Local procedural
 checks cannot stop an actor with independent provider access from bypassing the
 bus. A submitted operation may finish after

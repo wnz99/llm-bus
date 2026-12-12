@@ -215,7 +215,6 @@ def _run_scope_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--completion-proof", choices=("reviewed-pr", "merged-pr"), default="reviewed-pr"
     )
-    parser.add_argument("--expires-at", help="Finite run deadline (ISO timestamp)")
     parser.add_argument("--permission", action="append", help="One existing delegation item")
     parser.add_argument(
         "--confirm", action="store_true", help="Owner confirms the reviewed run scope"
@@ -754,7 +753,7 @@ def _unattended(
         raise BusError("Only the enrolled coordinator may configure unattended authority")
     runs.require_owner_origin(db, address)
     if not args.get("confirm"):
-        preview = runs.scope_selection(db, record, args, now=datetime.now(UTC))
+        preview = runs.scope_selection(db, record, args)
         return {"preview": preview, "stored": False}, []
     return runs.activate(db, record, args, address), []
 

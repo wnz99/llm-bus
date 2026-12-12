@@ -31,8 +31,9 @@ guessing them: `llm-bus --format agent coordinate PROJECT --setup` stores
 nothing and prints a profile (detected integration branch from the local
 `origin/HEAD`, default `--delegate` items, the floor, steps and the command
 to run). Ask **Unattended?** first through the host's native question UI,
-offering unattended before guided. Unattended preselects eligible permissions;
-keep every individual control. Then ask for the
+offering unattended before guided. Unattended preselects eligible permissions
+and requires a separate opt-in for `merge-admin`. Keep every individual
+control. Then ask for the
 objective, Beads workspace, memory ticket, integration branch and each
 delegated gate (read `gates.md` first for what each gate covers and cannot
 bypass); the owner may disable items or change branches, never add
@@ -66,12 +67,12 @@ shows the same scope and limits in its final review; cancellation stores nothing
 This option can stand alone without delegated gates or owner decisions.
 
 Unattended setup also asks for the finite ticket set, completion condition,
-completion proof and timezone-aware deadline. Choose `reviewed-pr` for a reviewed
+completion proof. Choose `reviewed-pr` for a reviewed
 green PR or `merged-pr` when merging is part of the approved finish line and a
 merge permission is selected. Review these, the exact objective revision and every
 selected permission before activation. The terminal wizard stores everything
 atomically after `yes`; cancellation stores nothing. For agent-guided creation,
-append `--unattended --ticket TICKET ... --completion CONDITION --completion-proof reviewed-pr --expires-at ISO
+append `--unattended --ticket TICKET ... --completion CONDITION --completion-proof reviewed-pr
 --permission ITEM ... --confirm` to the owner-confirmed `coordinate` command.
 Each permission must already appear in that command's delegation.
 
@@ -85,14 +86,14 @@ llm-bus coordination unattended PROJECT --setup
 ```
 
 This path previews the current objective revision, coordinator, finite tickets,
-completion condition, deadline and individually selected existing permissions.
+completion condition and individually selected existing permissions.
 It stores a run only after the owner types `yes`. It does not widen project
 delegation. To add permissions, obtain the owner's explicit delegation amendment
 first, then confirm a fresh run.
 
 With a recorded direct owner turn, the enrolled coordinator may instead run
 `coordination unattended PROJECT --objective OBJECTIVE --ticket TICKET ...
---completion CONDITION --expires-at ISO --permission ITEM ...` for a preview,
+--completion CONDITION --permission ITEM ...` for a preview,
 then repeat with `--confirm` after owner confirmation. A recognized bus wake
 cannot activate or renew authority. Missing turn context requires the owner
 terminal path. Turn-origin checks are procedural checks under the same-OS-user
@@ -101,8 +102,9 @@ trust model; they cannot authenticate the owner's actual words.
 `coordination show PROJECT` exposes caller-bound `unattended` status to the
 current local coordinator, including the active run and retained history. Other
 callers receive `active: false`. Renewing creates a new run and ends the old one.
-Completion, expiry, revocation, objective revision or generation changes stop
-new run authority. Removing a selected delegation permission also ends the run;
+Completion, revocation, objective revision or generation changes stop
+run authority. Previously configured run deadlines still apply to those runs.
+Removing a selected delegation permission also ends the run;
 restoring that permission does not reactivate it. End a run explicitly with:
 
 ```sh

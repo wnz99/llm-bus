@@ -171,7 +171,8 @@ provider_project target secret operation source_ref plan_sha256 expires_at
 names an immutable protected provider source with a `#VERSION` suffix; delete
 requires the empty string. The worker must verify the provider reference really
 is immutable. `plan_sha256` hashes only the exact metadata plan bytes. Expiry
-must be in the future and no later than run expiry. Unknown fields, wildcards,
+must be in the future. If the run has a previously configured deadline, the
+receipt must expire by that deadline. Unknown fields, wildcards,
 missing bindings, changed plans and replacement actors fail closed.
 
 The owner reviews every field and the plan, then signs the canonical receipt

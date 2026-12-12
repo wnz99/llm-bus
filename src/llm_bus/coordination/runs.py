@@ -136,7 +136,7 @@ def _text(value: object, name: str) -> str:
 
 
 def scope_selection(
-    db: Connection, record: dict[str, object], args: dict[str, object], *, now: datetime
+    db: Connection, record: dict[str, object], args: dict[str, object]
 ) -> dict[str, object]:
     """Shared preview/activation validator; permissions can only narrow project delegation."""
     objective = _text(args.get("objective"), "objective")
@@ -154,9 +154,6 @@ def scope_selection(
         for ticket in selected
     ):
         raise BusError("Unattended tickets must be unique and finite; no wildcards")
-    expires_at = _text(args.get("expires_at"), "expiry")
-    if timestamp(expires_at) <= now:
-        raise BusError("Unattended expiry must be in the future")
     project = delegation.project_delegation(db, record)
     permissions = args.get("permission")
     if project is None or not isinstance(permissions, list) or not permissions:
@@ -167,7 +164,7 @@ def scope_selection(
     proof = args.get("completion_proof") or "reviewed-pr"
     if proof not in {"reviewed-pr", "merged-pr"}:
         raise BusError("Unsupported unattended completion proof")
-    if proof == "merged-pr" and not any(item.startswith("merge:") for item in chosen.items()):
+    if proof == "merged-pr" and not any(chosen.targets(gate) for gate in delegation.MERGE_GATES):
         raise BusError("Merged-PR completion requires a selected merge permission")
     return {
         "objective": objective,
@@ -175,7 +172,6 @@ def scope_selection(
         "tickets": selected,
         "completion": _text(args.get("completion"), "completion condition"),
         "completion_proof": proof,
-        "expires_at": timestamp(expires_at).isoformat(),
         "permissions": chosen.wire(),
     }
 
@@ -201,7 +197,7 @@ def _end_reason(
         return "generation_changed"
     if run["objective_revision"] != objective_revision(db, record):
         return "objective_changed"
-    if timestamp(str(run["expires_at"])) <= now:
+    if run["expires_at"] != "" and timestamp(str(run["expires_at"])) <= now:
         return "expired"
     project = delegation.project_delegation(db, record)
     if project is None or not project.covers(
@@ -225,6 +221,8 @@ def reconcile(db: Connection, record: dict[str, object], *, now: datetime) -> No
 
 def _public(run: dict[str, object]) -> dict[str, object]:
     result = dict(run)
+    if result["expires_at"] == "":
+        del result["expires_at"]
     result["tickets"] = json.loads(str(result.pop("tickets_json")))
     result["permissions"] = json.loads(str(result.pop("permissions_json")))
     result[ACTIVE] = result["ended_at"] is None
@@ -257,7 +255,7 @@ def activate(  # noqa: PLR0913 - explicit run and owner context
         raise BusError("A project worker cannot activate unattended authority")
     if args.get("confirm") is not True:
         raise BusError("Review unattended scope and explicitly confirm activation")
-    chosen = scope_selection(db, record, args, now=now)
+    chosen = scope_selection(db, record, args)
     reconcile(db, record, now=now)
     db.execute(
         "UPDATE coordination_runs SET ended_at=?,end_reason='superseded' "
@@ -277,7 +275,7 @@ def activate(  # noqa: PLR0913 - explicit run and owner context
             chosen["objective"],
             json.dumps(chosen["tickets"]),
             chosen["completion"],
-            chosen["expires_at"],
+            "",  # The legacy NOT NULL column retains deadlines for earlier runs.
             json.dumps(chosen["permissions"]),
             now.isoformat(),
         ),

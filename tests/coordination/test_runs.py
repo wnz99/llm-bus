@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 OWNER = "codex:owner"
 WORKER = "claude:worker"
 OWNER_PROMPT = "Create the project and activate the reviewed unattended run."
-DEADLINE = "2099-01-01T00:00:00+00:00"
 SCOPE: tuple[str, ...] = (
     "--objective",
     "Build safely",
@@ -35,8 +34,6 @@ SCOPE: tuple[str, ...] = (
     "roam-22m",
     "--completion",
     "Reviewed and shipped",
-    "--expires-at",
-    DEADLINE,
     "--permission",
     "commit:develop",
 )
@@ -152,7 +149,7 @@ def test_fresh_unattended_creation_uses_first_prompt(
 
 
 def test_later_terminal_activation_previews_scope_and_can_cancel(project: Project) -> None:
-    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", "", DEADLINE, "no"])
+    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", "", "no"])
     said: list[str] = []
     assert (
         setup.run_activation_wizard(
@@ -166,9 +163,8 @@ def test_later_terminal_activation_previews_scope_and_can_cancel(project: Projec
         is None
     )
     assert any("Objective revision:" in line for line in said)
-    assert any(DEADLINE in line for line in said)
     assert command(project, "show")["unattended"] == {"active": False, "run": None, "history": []}
-    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", "", DEADLINE, "yes"])
+    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", "", "yes"])
     result = setup.run_activation_wizard(
         project.store,
         "demo",
@@ -185,7 +181,7 @@ def test_later_terminal_activation_previews_scope_and_can_cancel(project: Projec
 def test_terminal_confirmation_rechecks_changes_without_holding_write_lock(
     project: Project, change: str
 ) -> None:
-    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", "", DEADLINE])
+    answers = iter(["", "no", "no", "no", "roam-22m", "Reviewed and shipped", ""])
 
     def ask(prompt: str) -> str:
         if not prompt.startswith("Activate this run?"):
@@ -222,14 +218,13 @@ def test_unattended_first_wizard_presets_allow_individual_controls(tmp_path: Pat
             "",
             "no",
             "no",
-            "no",
+            "",
             "no",
             "",
             "",
             "roam-22m",
             "Reviewed and shipped",
             "",
-            DEADLINE,
             "yes",
         ]
     )
@@ -243,6 +238,7 @@ def test_unattended_first_wizard_presets_allow_individual_controls(tmp_path: Pat
     result = setup.run_wizard(mailbox, "demo", str(tmp_path), OWNER, ask=ask, say=said.append)
     assert result is not None
     assert prompts[0] == "Mode [unattended]/guided: "
+    assert "Delegate merge-admin? yes/[no]: " in prompts
     unattended = cast("dict[str, object]", result["unattended"])
     assert unattended["active"] is True
     with mailbox.transaction() as db:
@@ -250,6 +246,8 @@ def test_unattended_first_wizard_presets_allow_individual_controls(tmp_path: Pat
         held = runs.require_active(
             db, record, OWNER, ticket="roam-22m", permission="commit:develop"
         )
+        with pytest.raises(BusError, match="permission outside approved scope"):
+            runs.require_active(db, record, OWNER, permission="merge-admin:develop")
     assert cast("dict[str, object]", held["permissions"])["project_execution"] is True
     assert f"Objective revision: {held['objective_revision']}" in said
     assert any("Run permissions:" in line for line in said)
@@ -269,7 +267,7 @@ def test_unrelated_callers_cannot_activate_read_or_end_run(project: Project, cal
             runs.finish(db, record, caller, str(run["run_id"]), reason="revoked")
 
 
-def test_active_api_binds_run_scope_permissions_and_expiry(project: Project) -> None:
+def test_active_api_binds_run_scope_permissions_without_deadline(project: Project) -> None:
     active = activate(project)
     with project.store.transaction() as db:
         record = current(project)
@@ -291,8 +289,9 @@ def test_active_api_binds_run_scope_permissions_and_expiry(project: Project) -> 
                     permission=binding.get("permission"),
                     run_id=binding.get("run_id"),
                 )
-        with pytest.raises(BusError, match="no active run"):
-            runs.require_active(db, record, OWNER, now=datetime(2099, 1, 1, tzinfo=UTC))
+        future = runs.require_active(db, record, OWNER, now=datetime(2099, 1, 1, tzinfo=UTC))
+        assert future["active"] is True
+        assert "expires_at" not in future
 
 
 @pytest.mark.parametrize(
@@ -360,7 +359,6 @@ def test_expiry_is_retained_as_history_and_cannot_be_completed(project: Project)
         ("--ticket", "*"),
         ("--permission", "force-push"),
         ("--objective", "Expanded"),
-        ("--expires-at", "2000-01-01T00:00:00Z"),
     ],
 )
 def test_invalid_scope_stores_no_run(project: Project, flag: str, value: str) -> None:

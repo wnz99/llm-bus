@@ -133,7 +133,10 @@ def _current(  # noqa: PLR0913,PLR0917 - exact authenticated consent context
         permission="project-execution",
         now=now,
     )
-    if timestamp(payload["expires_at"]) > timestamp(str(active["expires_at"])):
+    legacy_expiry = active.get("expires_at")
+    if isinstance(legacy_expiry, str) and timestamp(payload["expires_at"]) > timestamp(
+        legacy_expiry
+    ):
         raise BusError(DENIED)
     if not project_execution_allowed(db, record, actor, scope=str(record["scope"]), now=now):
         raise BusError(DENIED)

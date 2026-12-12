@@ -318,8 +318,12 @@ def require_active(  # noqa: PLR0913 - explicit action-time bindings
     if ticket is not None and ticket not in cast("list[str]", result["tickets"]):
         raise BusError(TICKET_OUTSIDE_SCOPE)
     permitted = delegation.Delegation.load(str(run["permissions_json"]))
-    if permission is not None and permission not in permitted.items():
-        raise BusError(PERMISSION_OUTSIDE_SCOPE)
+    if permission is not None:
+        # Older runs recorded merge-admin but did not authorize unattended admin merges.
+        if permission.startswith("merge-admin:") and "expires_at" in result:
+            raise BusError(PERMISSION_OUTSIDE_SCOPE)
+        if permission not in permitted.items():
+            raise BusError(PERMISSION_OUTSIDE_SCOPE)
     return result
 
 

@@ -359,6 +359,25 @@ def test_admin_merge_requires_exact_head_review(
     ]
 
 
+def test_legacy_run_cannot_gain_admin_merge_authority(project: Project) -> None:
+    run_id = activate(project, "--permission", "merge-admin:develop")
+    with project.store.transaction() as db:
+        db.execute(
+            "UPDATE coordination_runs SET expires_at='2099-01-01T00:00:00Z' WHERE run_id=?",
+            (run_id,),
+        )
+    with pytest.raises(BusError, match="unattended_authority_denied"):
+        accept(
+            project,
+            submit(project)["record_id"],
+            "--run-id",
+            run_id,
+            "--repository",
+            "owner/repository",
+            "--admin",
+        )
+
+
 @pytest.fixture(name="observation")
 def observation_fixture(project: Project, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     observed: dict[str, object] = {

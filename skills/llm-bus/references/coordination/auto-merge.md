@@ -77,6 +77,8 @@ ending the run or changing the claim invalidates that approval at admission and
 every later exposure. For an admin merge, the owner must explicitly delegate
 `merge-admin` for the target in the run, the worker must hold it, and the
 coordinator must pass `--admin` when accepting the record.
+Runs created under the old deadline-based setup require a new owner-confirmed
+run before they can use admin merge.
 
 The approved worker submits the merge through:
 

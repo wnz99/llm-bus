@@ -76,8 +76,8 @@ The exact stale-wake no-op may omit recovery until the next real prompt.
 Hooks neither execute Beads nor contact the network. No dedicated compaction
 hook or live host compaction guarantee is implied.
 
-Silence notices also recover through normal coordinator hook/guidance recovery
-and `coordinate PROJECT`. These entry points reconcile overdue notices and
+Acknowledgement follow-up and silence notices recover through normal coordinator
+hook/guidance recovery and `coordinate PROJECT`. These entry points reconcile overdue notices and
 missing or expired timer claims. Machine sleep, process loss, missing hooks or
 database unavailability can delay delivery; a lost helper has no guaranteed
 wall-clock recovery until a normal entry point runs. The read-only
@@ -85,6 +85,16 @@ wall-clock recovery until a normal entry point runs. The read-only
 If a host wake fails or is unsupported, resume the coordinator manually and
 read its durable inbox. Do not resend a stored notice or treat it as permission
 to retry work. Revoked or ended authority stops new detection; history remains.
+
+Retained unacknowledged assignments and reviews keep their original send times.
+Recovery may create an overdue status ping, but still waits a whole configured
+interval from its actual durable creation or recorded blocked attempt before
+manual escalation. Restart never resets that timestamp or creates a replacement
+ping. Preserve stored outbox envelopes for the existing bridge retry path.
+An admitted reply to the exact ping suppresses no-response escalation across
+restart without inventing original acknowledgement. Linked content may expire
+under normal retention while durable attempt, reply and notice markers prevent
+duplicate follow-up for a retained original direction.
 
 ### Unattended recovery and retries
 

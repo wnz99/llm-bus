@@ -94,7 +94,7 @@ behavior, compatibility checks, release evidence, restart restoration and
 generation-scoped uv discovery. Hosts may stay open only when their captured
 paths are gated and raw callers/restarts are controlled.
 
-> **Upgrade every installation together.** Current mailbox schema is 21.
+> **Upgrade every installation together.** Current mailbox schema is 22.
 > Before activation, complete the [offline retention cutover](remote-bus.md#offline-retention-cutover)
 > for every local or remote installation sharing a mailbox. Older binaries must
 > stay off activated mailboxes. There is no supported in-place downgrade;

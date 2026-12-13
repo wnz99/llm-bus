@@ -12,7 +12,7 @@ from llm_bus.mailbox import migrations, retention_schema
 if TYPE_CHECKING:
     from collections.abc import Callable
     from sqlite3 import Connection
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 SYNC_SCHEMA_VERSION = 2
 WAKE_SCHEMA_VERSION = 3
 LOCK_SCHEMA_VERSION = 5
@@ -25,12 +25,12 @@ PUBLICATION_SCHEMA_VERSION = 10
 DELEGATION_SCHEMA_VERSION = 13
 HOST_PROCESS_SCHEMA_VERSION = 14
 WORK_STATE_SCHEMA_VERSION = 15
-STALL_SCHEMA_VERSION = 16
 RUN_SCHEMA_VERSION = 17
 DECISION_RUN_SCHEMA_VERSION = 18
 RETENTION_SCHEMA_VERSION = 19
 AVAILABILITY_RETENTION_SCHEMA_VERSION = 20
 REPORT_RETENTION_SCHEMA_VERSION = 21
+ACK_FOLLOWUP_SCHEMA_VERSION = 22
 SYNC_WORK_TABLE = (
     "CREATE TABLE IF NOT EXISTS remote_sync_work (kind TEXT NOT NULL, key TEXT NOT NULL, "
     "attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT, last_attempt_at TEXT, "
@@ -234,7 +234,7 @@ def ensure_schema(  # noqa: C901, PLR0912
             migrations.add_host_process(db)
         if version < WORK_STATE_SCHEMA_VERSION:
             work_state.create_tables(db)
-        if version < STALL_SCHEMA_VERSION:
+        if version < ACK_FOLLOWUP_SCHEMA_VERSION:
             stalls.create_tables(db)
         if version < RUN_SCHEMA_VERSION:
             runs.create_tables(db)

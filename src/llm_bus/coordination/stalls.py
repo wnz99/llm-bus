@@ -1,4 +1,4 @@
-"""Local, durable communication clocks for currently authorized open directions.
+"""Local, durable acknowledgement and work-silence clocks for authorized directions.
 
 Inspection is pure. Writers call ``observe`` after admitted evidence, inside their
 transaction; recovery calls ``reconcile``. Neither path creates notices or wakes.
@@ -15,15 +15,18 @@ from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from llm_bus.coordination import store, work_state
-from llm_bus.coordination.models import timestamp
+from llm_bus.coordination.models import Direction, timestamp
+from llm_bus.diagnostics.synchronization import synchronization_snapshot
 from llm_bus.errors import BusError
 from llm_bus.hosts.sessions import is_subagent
 from llm_bus.locks import notices
 from llm_bus.locks.timer import TIMER_POLL_SECONDS, TIMER_START_SECONDS, spawn_checked
 from llm_bus.mailbox.agents import SESSION_IDLE_HOURS
 from llm_bus.mailbox.eligibility import cutoff
+from llm_bus.mailbox.models import SenderContext
 from llm_bus.mailbox.retention_schema import normalize_age
 from llm_bus.policy.config import optional_config
+from llm_bus.reports.lifecycle import TERMINAL
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -41,6 +44,8 @@ OBSERVATION_PENDING = "observation_pending"
 MINUTE_SECONDS = 60
 HOUR_SECONDS = 3600
 TIMER_LEASE_SECONDS = TIMER_POLL_SECONDS + 2 * TIMER_START_SECONDS
+NEGATIVE_WAKE_STATUSES = frozenset({"failed", "unsupported"})  # pylint: disable=clean-code-business-policy-literal
+OBSERVED_WAKE_STATUSES = NEGATIVE_WAKE_STATUSES | {"requested", "coalesced", "unknown"}
 
 
 def create_tables(db: Connection) -> None:
@@ -62,6 +67,19 @@ def create_tables(db: Connection) -> None:
         "CREATE TABLE IF NOT EXISTS coordination_stall_timers (scope TEXT NOT NULL, "
         "project_id TEXT NOT NULL, generation TEXT NOT NULL, token TEXT NOT NULL, "
         "lease_until TEXT NOT NULL, due_at TEXT NOT NULL, PRIMARY KEY(scope,project_id,generation))"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS coordination_ack_followups ("
+        "message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, "
+        "scope TEXT NOT NULL, "
+        "project_id TEXT NOT NULL, generation TEXT NOT NULL, attempted_at TEXT NOT NULL, "
+        "ping_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, blocked_reason TEXT, "
+        "reply_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, "
+        "reply_received_at TEXT, "
+        "notice_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL, "
+        "notice_created_at TEXT, "
+        "CHECK(ping_message_id IS NULL OR blocked_reason IS NULL), "
+        "PRIMARY KEY(message_id,scope,project_id,generation))"
     )
 
 
@@ -218,6 +236,121 @@ def eligible(
             yield row, report
 
 
+def ack_eligible(
+    db: Connection, project: dict[str, object], *, now: datetime
+) -> Iterator[work_state.DirectionRow]:
+    """Select retained unacknowledged work independently of public open-work semantics."""
+    address = str(project["coordinator"])
+    try:
+        require_coordinator(db, project, address, now=now)
+    except BusError:
+        return
+    for row, report, _is_open, cancelled in work_state.direction_states(
+        db, project, address, coordinator=True
+    ):
+        if cancelled or (report is not None and report["status"] in TERMINAL):
+            continue
+        if (
+            row.acked is not None
+            or row.operation not in OPERATIONS
+            or row.sender != address
+            or row.import_id is not None
+            or normalize_age(row.sent_at) <= cutoff(now)
+        ):
+            continue
+        permitted = (
+            _remote_target(db, project, row)
+            if row.outbox_id is not None
+            else _local_grant(db, project, row, now)
+        )
+        if permitted:
+            yield row
+
+
+@dataclass(frozen=True)
+class AckFollowup:
+    attempted_at: str
+    ping_message_id: int | None
+    blocked_reason: str | None
+    reply_message_id: int | None
+    reply_received_at: str | None
+    notice_message_id: int | None
+    notice_created_at: str | None
+
+
+def ack_state(db: Connection, project: dict[str, object], message_id: int) -> AckFollowup | None:
+    row = cast(
+        "tuple[str, int | None, str | None, int | None, str | None, int | None, str | None] | None",
+        db.execute(
+            "SELECT attempted_at,ping_message_id,blocked_reason,reply_message_id,reply_received_at,"
+            "notice_message_id,notice_created_at "
+            "FROM coordination_ack_followups WHERE message_id=? "
+            "AND scope=? AND project_id=? AND generation=?",
+            (message_id, *_binding(project)),
+        ).fetchone(),
+    )
+    return AckFollowup(*row) if row is not None else None
+
+
+def record_ack_attempt(  # noqa: PLR0913
+    db: Connection,
+    project: dict[str, object],
+    message_id: int,
+    *,
+    attempted_at: str,
+    ping_message_id: int | None = None,
+    blocked_reason: str | None = None,
+) -> None:
+    """Persist once in the action's transaction, after authority/lifecycle validation.
+
+    The action owner supplies the durable ping creation time or confirmed blocked
+    outcome time. A duplicate attempt fails, rolling back any duplicate message.
+    """
+    # pylint: disable=too-many-arguments,clean-code-commented-out-code
+    timestamp(attempted_at)
+    if (ping_message_id is None) == (blocked_reason is None):
+        raise ValueError("An acknowledgement attempt requires exactly one ping or blocked outcome")
+    db.execute(
+        "INSERT INTO coordination_ack_followups "
+        "(message_id,scope,project_id,generation,attempted_at,ping_message_id,blocked_reason) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (message_id, *_binding(project), attempted_at, ping_message_id, blocked_reason),
+    )
+
+
+def ack_projection(
+    db: Connection, project: dict[str, object], *, now: datetime, seconds: int
+) -> list[dict[str, object]]:
+    """Read both acknowledgement deadlines; durable responses suppress only escalation."""
+    items: list[dict[str, object]] = []
+    for row in ack_eligible(db, project, now=now):
+        state = ack_state(db, project, row.message_id)
+        if state is not None and state.reply_received_at is not None:
+            continue
+        at = state.attempted_at if state is not None else row.sent_at
+        items.append(
+            {
+                "message_id": row.message_id,
+                "recipient": row.recipient,
+                "operation": row.operation,
+                "phase": "ack_ping" if state is None else "ack_escalation",
+                "last_communication_at": None,
+                "sent_at": row.sent_at,
+                "attempted_at": state.attempted_at if state else None,
+                "due_at": (timestamp(at) + timedelta(seconds=seconds)).isoformat(),
+                "silence_seconds": None,
+                "wait_seconds": max(0, int((now - timestamp(at)).total_seconds())),
+                "work_status": None,
+                "epoch": 1,
+                "notified": state is not None and state.notice_created_at is not None,
+                "observation": "local",
+                "ping_message_id": state.ping_message_id if state else None,
+                "blocked_reason": state.blocked_reason if state else None,
+            }
+        )
+    return items
+
+
 def _replies(db: Connection, row: work_state.DirectionRow) -> list[tuple[int, str, bool]]:
     """Only ordinary descendants with exact participants and reversed/forward scopes count."""
     found = cast(
@@ -296,6 +429,7 @@ def _save(db: Connection, project: dict[str, object], message_id: int, evidence:
 
 def reconcile(db: Connection, project: dict[str, object], *, now: datetime) -> None:
     """Repair derived clocks in caller's transaction; old remote evidence starts now."""
+    _observe_ack_replies(db, project, now=now)
     for row, report in eligible(db, project, now=now):
         evidence = _evidence(db, row, report)
         if evidence.at is None:
@@ -310,6 +444,7 @@ def observe(db: Connection, project: dict[str, object], message_id: int, *, now:
     Call only after admission and source writes, in the same transaction.
     Identical source identities never advance an epoch.
     """
+    _observe_ack_replies(db, project, now=now)
     for row, report in eligible(db, project, now=now):
         if row.message_id == message_id or any(
             reply[0] == message_id for reply in _replies(db, row)
@@ -355,7 +490,7 @@ def projection(  # pylint: disable=too-many-locals
     seconds = threshold(db, project) if threshold_seconds is None else threshold_seconds
     if isinstance(seconds, bool) or not MIN_THRESHOLD_SECONDS <= seconds <= MAX_THRESHOLD_SECONDS:
         raise BusError("Threshold must be from 1m through 24h")
-    items: list[dict[str, object]] = []
+    items = ack_projection(db, project, now=now, seconds=seconds)
     for row, report in eligible(db, project, now=now):
         evidence = _evidence(db, row, report)
         state = _state(db, project, row.message_id)
@@ -428,13 +563,192 @@ def _items(db: Connection, record: dict[str, object], now: datetime) -> list[dic
     ]
 
 
+def _observe_ack_replies(db: Connection, record: dict[str, object], *, now: datetime) -> None:
+    """Persist admitted ordinary replies to the exact ping, never original acknowledgement."""
+    for row in ack_eligible(db, record, now=now):
+        state = ack_state(db, record, row.message_id)
+        if state is None or state.ping_message_id is None or state.reply_received_at is not None:
+            continue
+        ping = row._replace(message_id=state.ping_message_id)
+        for reply_id, _sent_at, imported in _replies(db, ping):
+            if imported != (row.outbox_id is not None):
+                continue
+            if (
+                db.execute(
+                    "SELECT 1 FROM messages WHERE id=? AND reply_to=?",
+                    (reply_id, state.ping_message_id),
+                ).fetchone()
+                is None
+            ):
+                continue
+            db.execute(
+                "UPDATE coordination_ack_followups SET reply_message_id=?,reply_received_at=? "
+                "WHERE message_id=? AND scope=? AND project_id=? AND generation=? "
+                "AND reply_received_at IS NULL",
+                (reply_id, now.isoformat(), row.message_id, *_binding(record)),
+            )
+            break
+
+
+def _remote_ack_ping(  # noqa: PLR0913 - exact routing, authority and transaction binding
+    mailbox: Store,
+    db: Connection,
+    *,
+    scope: str,
+    row: work_state.DirectionRow,
+    direction: Direction,
+    body: str,
+) -> int:
+    """Queue through normal sender policy and reply translation; never perform network I/O."""
+    # pylint: disable=clean-code-commented-out-code
+    # pylint: disable=import-outside-toplevel,too-many-arguments,cyclic-import
+    from llm_bus.remote.outgoing import enqueue_remote  # noqa: PLC0415
+
+    config = optional_config()
+    if config is None:
+        raise BusError("Remote configuration unavailable")
+    kind, session_id = row.sender.split(":", 1)
+    result = enqueue_remote(
+        mailbox,
+        config,
+        SenderContext(kind, session_id, scope),
+        row.recipient,
+        body,
+        reply_to=row.message_id,
+        direction=direction,
+        db=db,
+    )
+    return cast("int", result["id"])
+
+
+def _ack_ping(
+    mailbox: Store, db: Connection, record: dict[str, object], message_id: int, now: datetime
+) -> Message | None:
+    """One typed admitted ping or bounded obstruction, atomically with its attempt marker."""
+    # pylint: disable=too-many-locals
+    row = next((r for r in ack_eligible(db, record, now=now) if r.message_id == message_id), None)
+    if row is None or ack_state(db, record, message_id) is not None:
+        return None
+    direction = Direction(
+        1, str(record["project_id"]), str(record["generation"]), row.grant, "clarify"
+    )
+    body = (
+        f"Did you receive direction #{message_id}? Please acknowledge that direction or reply "
+        "with status. Your assignment remains in place. This status request does not approve, "
+        "retry, cancel, reassign or resume work, or grant permission."
+    )
+    db.execute("SAVEPOINT ack_ping")
+    try:
+        if row.outbox_id is None:
+            sent = mailbox.send_in_transaction(
+                db, row.sender, row.recipient, body, reply_to=message_id, direction=direction
+            )
+            ping_id = sent["id"]
+        else:
+            sent = None
+            ping_id = _remote_ack_ping(
+                mailbox, db, scope=str(record["scope"]), row=row, direction=direction, body=body
+            )
+        created_at = cast(
+            "tuple[str]",
+            db.execute("SELECT sent_at FROM messages WHERE id=?", (ping_id,)).fetchone(),
+        )[0]
+        record_ack_attempt(db, record, message_id, attempted_at=created_at, ping_message_id=ping_id)
+    except BusError:
+        db.execute("ROLLBACK TO ack_ping")
+        record_ack_attempt(
+            db, record, message_id, attempted_at=now.isoformat(), blocked_reason="admission_denied"
+        )
+        sent = None
+    finally:
+        db.execute("RELEASE ack_ping")
+    return sent
+
+
+def _ack_outcome(db: Connection, state: AckFollowup) -> tuple[str, str]:
+    """Bounded observations for this exact ping; remote host wake proof remains unknown."""
+    if state.blocked_reason is not None:
+        return "admission_denied", "unknown"
+    remote = cast(
+        "tuple[str, str] | None",
+        db.execute(
+            "SELECT id,state FROM remote_outbox WHERE local_id=?", (state.ping_message_id,)
+        ).fetchone(),
+    )
+    if remote is not None:
+        error = synchronization_snapshot(db, "upload", remote[0])["error_code"]
+        if error is not None:
+            return f"remote_upload_{error}", "unknown"
+        status = (
+            remote[1]
+            if remote[1]
+            in {"queued_local", "accepted_remote", "delivered_local", "acknowledged", "expired"}
+            else "unknown"
+        )
+        return f"remote_{status}", "unknown"
+    wake = cast(
+        "tuple[str] | None",
+        db.execute(
+            "SELECT c.status FROM wake_coverage c JOIN messages m ON m.id=c.message_id "
+            "WHERE c.message_id=? AND m.wake_checked_at=c.checked_at AND m.wake_status=c.status",
+            (state.ping_message_id,),
+        ).fetchone(),
+    )
+    if wake is None or wake[0] not in OBSERVED_WAKE_STATUSES:
+        return "no_wake_proof", "unknown"
+    return f"wake_{wake[0]}", "negative" if wake[0] in NEGATIVE_WAKE_STATUSES else "unknown"
+
+
+def _ack_notice(
+    mailbox: Store,
+    db: Connection,
+    record: dict[str, object],
+    item: dict[str, object],
+    now: datetime,
+) -> Message | None:
+    """Persist manual recovery observation and durable deduplication marker together."""
+    message_id = cast("int", item["message_id"])
+    state = ack_state(db, record, message_id)
+    if state is None or state.reply_received_at is not None or state.notice_created_at is not None:
+        return None
+    reason, proof = _ack_outcome(db, state)
+    ping = f"#{state.ping_message_id}" if state.ping_message_id is not None else "absent"
+    body = (
+        f"llm-bus coordination manual recovery: project {record['label']!r}, "
+        f"direction #{message_id} to {item['recipient']}, ping {ping}; "
+        f"direction sent {item['sent_at']}, follow-up attempted {state.attempted_at}, "
+        f"observed {now.isoformat()}, interval {threshold(db, record)} seconds. "
+        f"Observed reason {reason}; wake proof {proof}. No original acknowledgement or "
+        "qualifying reply is recorded. Inspect current evidence and authority manually. "
+        "The assignment remains in place; this notice does not approve, retry, cancel, "
+        "reassign, resume work or grant permission."
+    )
+    coordinator = str(record["coordinator"])
+    sent = mailbox.send_in_transaction(db, coordinator, coordinator, body, cross_folder=True)
+    db.execute(
+        "UPDATE coordination_ack_followups SET notice_message_id=?,notice_created_at=? "
+        "WHERE message_id=? AND scope=? AND project_id=? AND generation=?",
+        (sent["id"], sent["sent_at"], message_id, *_binding(record)),
+    )
+    return sent
+
+
 def apply_due(
     mailbox: Store, db: Connection, record: dict[str, object], *, now: datetime
 ) -> list[Message]:
-    """Persist informational self-notices and epoch markers in caller's write transaction."""
+    """Persist in caller's immediate transaction; deliver local wakes only after commit."""
     messages: list[Message] = []
     for item in _items(db, record, now):
         if timestamp(str(item["due_at"])) > now:
+            continue
+        if item.get("phase") in ("ack_ping", "ack_escalation"):
+            sent = (
+                _ack_ping(mailbox, db, record, cast("int", item["message_id"]), now)
+                if item["phase"] == "ack_ping"
+                else _ack_notice(mailbox, db, record, item, now)
+            )
+            if sent is not None:
+                messages.append(sent)
             continue
         coordinator = str(record["coordinator"])
         body = (

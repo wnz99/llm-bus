@@ -220,7 +220,33 @@ read. `stall-config` persists the interval locally for this project generation;
 it survives process restarts, resets on generation replacement and never
 synchronizes to peers or changes permissions.
 
-Detection covers acknowledged, open `assign` and `review` directions sent by
+Unacknowledged `assign` and `review` directions use the same interval for two
+waits. After one interval from the original durable send time, the helper
+creates one linked typed `clarify` asking for acknowledgement/status. Normal
+send/admission paths enforce current authority and each remote endpoint's policy
+independently. Missing `clarify` permission records a blocked attempt, never an
+ordinary-text fallback. The assignment stays in place. A failed wake on the
+original direction does not skip an authorized ping.
+
+After another whole interval from actual durable ping creation, or the recorded
+blocked attempt, no original acknowledgement or qualifying reply yields one
+durable manual recovery notice and an attempted coordinator wake. At defaults,
+the waits are 30 minutes plus 30 minutes. Late processing starts the second wait
+late; failed sends, failed wakes and authorization obstruction do not shorten it.
+The notice records bounded delivery evidence. Queued or uploaded storage and
+accepted or coalesced wakes prove neither acknowledgement nor progress; missing
+remote host wake proof remains unknown.
+
+Only an admitted ordinary worker reply linked directly to the exact ping, with
+validated participants, scopes and current project/generation, suppresses
+no-response escalation. Remote linkage must come through authenticated admission.
+An unlinked reply, reply only to the original direction, ping acknowledgement,
+monitor text or structured report cannot substitute. Suppression survives restart
+without acknowledging the original or making it open work. Original acknowledgement
+ends this follow-up and enters the separate acknowledged-work clock below.
+Already committed pings and notices remain history after a late acknowledgement.
+
+Acknowledged-work detection covers open `assign` and `review` directions sent by
 this coordinator under current enrollment, scope, grant and local policy.
 Completed, failed or cancelled work is excluded. `reprioritize` can appear in
 `direction-list --open`, but does not qualify for silence detection.
@@ -233,7 +259,10 @@ advance it. A `not_proceeding` report advances the clock once and remains open;
 it still needs the immediate linked blocker message required by `worker.md`.
 
 Inspection returns `project_id`, `generation`, `threshold_seconds`,
-`observed_at` and `items`, ordered by deadline then message ID. Known-stale
+`observed_at` and `items`, ordered by deadline then message ID. Due
+acknowledgement items use `phase: ack_ping` or `ack_escalation`, original
+`sent_at`, actual `attempted_at` when present, `due_at` and `wait_seconds`.
+These waits are separate from work silence. Known-stale acknowledged-work
 items include the last communication time, deadline, silence age, work status,
 epoch and `notified` flag. `observation` distinguishes `local` from
 `remote_observed`. An `observation_pending` item has null time, deadline and

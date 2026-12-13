@@ -82,6 +82,15 @@ If sending fails, preserve the blocker and delivery failure in existing task
 memory. Retry only through the existing recovery rules; a saved request does
 not count as delivered communication.
 
+An authorized linked `clarify` may ask whether you received an unacknowledged
+assignment or review. Verify its current authority as for any direction. Accept
+the original direction with `ack ORIGINAL_ID` when appropriate, then report its
+state through the normal procedure above. Reply to the exact ping with an ordinary
+`send ... --reply-to PING_ID` when giving the requested status. That reply stops
+no-response escalation but does not acknowledge the original or open work.
+Acknowledging only the ping or recording a report is not a substantive reply.
+The ping leaves the assignment in place and grants no retry or other authority.
+
 If you observe a native child's death or disconnection, immediately tell your
 coordinator the affected task and recovery choice. Native children report only
 to their parent; the main parent sends the bus message. This obligation applies

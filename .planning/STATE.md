@@ -11,6 +11,7 @@ Last activity: 2026-11-24 - Maintenance upgrade PR #101 passed independent revie
 
 | # | Description | Status | Directory |
 |---|-------------|--------|-----------|
+| 261213-3kb | Coordination acknowledgement follow-up | Implementation, review, and quality checks passed in PR #109 | [261213-3kb-coordination-ack-follow-up](./quick/261213-3kb-coordination-ack-follow-up/) |
 | 261123-mup | Maintenance-aware llm-bus upgrade — PR #101 | Independent review and CI passed on fc3ea851. Final tracking validation and merge pending. | [261123-mup-maintenance-aware-llm-bus-upgrade](./quick/261123-mup-maintenance-aware-llm-bus-upgrade/) |
 | 261121-mrt | Message delivery and retention — PR #96 | Independent review and reviewed-head CI passed. Final tracking validation and merge pending. Production rollout requires separate authorization. | [261121-mrt-message-retention](./quick/261121-mrt-message-retention/) |
 | 261121-unc | Unattended coordination — PR #93 | Merged after final-head CI. Release f2273f38 verified on all three configured hosts. | [261121-unc-unattended-coordination](./quick/261121-unc-unattended-coordination/) |

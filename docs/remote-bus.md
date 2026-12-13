@@ -471,8 +471,9 @@ caller/restart inventories and exact release identities remain required.
    and applied database migrations. `0.1.0` alone is not an exact identity.
    The first complete release implementing this procedure is the minimum floor;
    fill these identities from the actual accepted artifacts, never a guessed
-   future release tag. This release covers local schema **21** (retention in
-   **19**, durable availability in **20**, saved retention deadline in **21**)
+   future release tag. The historical retention release floor covers local
+   schema **21** (retention in **19**, durable availability in **20**, saved
+   retention deadline in **21**)
    and relay migrations **0008_message_retention.sql** and
    **0009_retained_reply_identity.sql**, after **0001–0007**.
 2. Inventory every Worker deployment sharing D1. Block every relay HTTP route,
@@ -538,7 +539,7 @@ caller/restart inventories and exact release identities remain required.
    on local SQLite (`maintenance verify` performs both local checks); D1 rejects
    that pragma, so use the provider's available
    database health and backup verification controls. Confirm local
-   `PRAGMA user_version` is 21 and applied D1 migrations include `0009`.
+   `PRAGMA user_version` is 22 and applied D1 migrations include `0009`.
 6. Review the actual backlog and obtain first-deletion authorization. Only then
    allow compatible writable activity and bounded maintenance. Local batches
    remove up to 100 main messages and 100 monitors, at most once per 60 seconds;

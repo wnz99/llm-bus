@@ -15,11 +15,14 @@ from llm_bus.policy.fields import IDENTIFIER, object_fields
 from llm_bus.remote import discovery, protocol
 from llm_bus.remote.constants import BATCH_CAPABILITY_SECONDS, UNSUPPORTED_BATCH
 from llm_bus.remote.http import HTTP_GET, HTTP_POST, RelayError
+from llm_bus.remote.outbox import enqueue_in_transaction
 from llm_bus.remote.protocol import ADDRESS_PARTS, parse_approval
 from llm_bus.remote.store import RemoteStore
 from llm_bus.reports.store import Reports
 
 if TYPE_CHECKING:
+    from sqlite3 import Connection
+
     from llm_bus.coordination.models import Approval
     from llm_bus.mailbox.models import SenderContext
     from llm_bus.mailbox.store import Store
@@ -39,6 +42,7 @@ def enqueue_remote(  # noqa: PLR0913 - additive reply keyword preserves callers
     reply_to: int | None = None,
     direction: Direction | None = None,
     approval: Approval | None = None,
+    db: Connection | None = None,
 ) -> dict[str, object]:
     # pylint: disable=too-many-arguments
     repo = config.repository(sender.project)
@@ -56,7 +60,21 @@ def enqueue_remote(  # noqa: PLR0913 - additive reply keyword preserves callers
     peer = config.peer(repo.repo_id, parts[0])
     if peer is None or not peer.send_messages:
         raise BusError("Local capability policy: message sending is disabled for this peer")
-    return RemoteStore(store, config.connection).enqueue(
+    remote = RemoteStore(store, config.connection, db=db)
+    if db is not None:
+        return enqueue_in_transaction(
+            remote,
+            db,
+            sender,
+            recipient,
+            repo.repo_id,
+            body,
+            scope=repo.scope,
+            reply_to=reply_to,
+            direction=direction,
+            approval=approval,
+        )
+    return remote.enqueue(
         sender,
         recipient,
         repo.repo_id,

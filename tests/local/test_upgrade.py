@@ -26,6 +26,7 @@ from llm_bus import generations, maintenance
 from llm_bus.cli import upgrade as build
 from llm_bus.errors import BusError
 from llm_bus.hosts import files
+from llm_bus.mailbox.schema import SCHEMA_VERSION
 from llm_bus.mailbox.store import Store
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -118,8 +119,9 @@ def _previous_wheel(home: Path, checkout: Path, previous_schema: int) -> Path:
         shutil.copytree(checkout, old_source, ignore=shutil.ignore_patterns(".git"))
         schema = old_source / "src/llm_bus/mailbox/schema.py"
         source = schema.read_text()
-        assert source.count("\nSCHEMA_VERSION = 21\n") == 1
-        schema.write_text(source.replace("\nSCHEMA_VERSION = 21\n", "\nSCHEMA_VERSION = 18\n"))
+        current_schema = f"\nSCHEMA_VERSION = {SCHEMA_VERSION}\n"
+        assert source.count(current_schema) == 1
+        schema.write_text(source.replace(current_schema, "\nSCHEMA_VERSION = 18\n"))
         _run([UV, "build", "--wheel", "--out-dir", str(wheel_root), str(old_source)])
         wheel = next(wheel_root.glob("*.whl"))
     else:
@@ -138,8 +140,8 @@ def managed_install(
     home = tmp_path.resolve() / "home with spaces"
     home.mkdir()
     _isolate_environment(home, monkeypatch)
-    selected = cast("object", getattr(request, "param", 21))
-    previous_schema = 18 if selected == 18 else 21
+    selected = cast("object", getattr(request, "param", SCHEMA_VERSION))
+    previous_schema = 18 if selected == 18 else SCHEMA_VERSION
     wheel = _previous_wheel(home, checkout, previous_schema)
     _run(
         [
@@ -329,7 +331,7 @@ def test_release_restores_exact_prior_restart_state_after_publication(
     assert managed.state()["phase"] == "held"
     assert supervisor.calls == before
     compatible = managed.state()
-    compatible["baseline_schemas"] = {str(managed.mailbox): 21}
+    compatible["baseline_schemas"] = {str(managed.mailbox): SCHEMA_VERSION}
     managed.runtime.write(compatible)
     result = generations.resume(managed.home)
     assert result["phase"] == "active"
@@ -829,7 +831,7 @@ def test_schema_activation_requires_bound_owner_evidence(managed: Managed) -> No
         == "held"
     )
     verified = generations.candidate_operation(managed.home, "verify", str(managed.mailbox))
-    assert verified["mailboxes"] == {str(managed.mailbox): 21}
+    assert verified["mailboxes"] == {str(managed.mailbox): SCHEMA_VERSION}
     assert managed.state()["step"] == "verify-complete"
     with pytest.raises(BusError, match="--evidence"):
         generations.resume(managed.home)
@@ -840,7 +842,7 @@ def test_schema_activation_requires_bound_owner_evidence(managed: Managed) -> No
             {
                 "operation": managed.state()["operation"],
                 "wheel_sha256": candidate["wheel_sha256"],
-                "mailboxes": {str(managed.mailbox): 21},
+                "mailboxes": {str(managed.mailbox): SCHEMA_VERSION},
                 "compatible_floor": candidate["revision"],
                 "local_schema_verified": True,
                 "relay_drained": True,
@@ -921,7 +923,7 @@ def test_fresh_initialization_requires_proven_absence_and_bound_output(managed: 
     )
     assert generations.candidate_operation(managed.home, "verify", str(managed.mailbox))[
         "mailboxes"
-    ] == {str(managed.mailbox): 21}
+    ] == {str(managed.mailbox): SCHEMA_VERSION}
     if not absent:
         with pytest.raises(BusError, match="--evidence"):
             generations.resume(managed.home)
@@ -944,7 +946,11 @@ def test_fresh_initialization_requires_proven_absence_and_bound_output(managed: 
         assert managed.state()["phase"] == "held"
     receipts = cast("dict[str, object]", completed["fresh_initializations"])
     receipt = cast("dict[str, object]", receipts[str(managed.mailbox)])
-    for change in ({"status": "intent"}, {"wheel_sha256": "0" * 64}, {"schema_range": [18, 21]}):
+    for change in (
+        {"status": "intent"},
+        {"wheel_sha256": "0" * 64},
+        {"schema_range": [18, SCHEMA_VERSION]},
+    ):
         managed.runtime.write(
             {**completed, "fresh_initializations": {str(managed.mailbox): {**receipt, **change}}}
         )
@@ -979,7 +985,7 @@ def test_fresh_initialization_requires_proven_absence_and_bound_output(managed: 
     assert "cutover_evidence" not in managed.state()
     assert managed.invoke("retention-preview").returncode == 0
     with closing(sqlite3.connect(managed.mailbox)) as database:
-        assert database.execute("PRAGMA user_version").fetchone() == (21,)
+        assert database.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
         assert database.execute("SELECT count(*) FROM messages").fetchone() == (0,)
     assert generations.recover(managed.home)["phase"] == "held"
     assert (managed.state()["fresh_initializations"], managed.state()["baseline_absent"]) == (

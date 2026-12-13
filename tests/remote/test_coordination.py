@@ -560,24 +560,32 @@ def test_denied_versions_do_not_block_scan(tmp_path: Path, monkeypatch: pytest.M
     assert len(store.inbox("claude:recipient")) == 1
 
 
-def test_monitor_direction_never_enters_pending(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["monitor", "deny"])
+@pytest.mark.parametrize("operation", ["assign", "clarify"])
+def test_receiver_policy_blocks_direct_typed_inbox_bypass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, operation: str
+) -> None:
     store, config = setup_machine(tmp_path, "b")
-    direction = direction_fixture()
+    direction = replace(direction_fixture(), operation=operation)
     enroll(store, config, direction)
-    path = Path(environ["LLM_BUS_CONFIG"])
-    path.write_text(
-        path.read_text(encoding="utf-8").replace(
-            'receive_messages = "inbox"', 'receive_messages = "monitor"'
+    repository = config.repositories[0]
+    restricted = replace(
+        config,
+        repositories=(
+            replace(repository, peers=(replace(repository.peers[0], receive_messages=mode),)),
         ),
-        encoding="utf-8",
     )
+    monkeypatch.setattr("llm_bus.policy.inbound.optional_config", lambda: restricted)
     item = delivery()
     item["coordination"] = direction.wire()
-    assert admit_delivery(store, config, item) == ("monitor", None, True)
+    expected = ("monitor", None, True) if mode == "monitor" else None
+    # Direct admission bypasses any cooperating sender's outgoing policy checks.
+    assert admit_delivery(store, config, item) == expected
     assert store.inbox("claude:recipient") == []
     assert store.pending_count("claude:recipient") == 0
     with store.transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM coordination_messages").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM wake_dispatch").fetchone() == (0,)
 
 
 def test_sender_queue_rechecks_enrollment_and_uses_only_versioned_route(

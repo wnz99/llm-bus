@@ -153,7 +153,7 @@ class Store:  # pylint: disable=too-many-public-methods
                 direction=direction,
                 approval=approval,
             )
-        if reply_to is not None:
+        if reply_to is not None or direction is not None:
             stalls.schedule_messages(self, [sent["id"]])
         return sent
 

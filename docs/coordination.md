@@ -224,14 +224,30 @@ active runs and unconsumed receipts, verify denial, and preserve history.
 ## Work state and recovery
 
 Inspect assignments with `coordination direction-list PROJECT [--open]` and
-silence with `coordination stalls PROJECT [--threshold 30m]`. Eligible
-acknowledged open assignments and reviews receive one durable informational
-notice per silence epoch, with an attempted wake. The default interval is 30
-minutes; the current local coordinator can set it with `coordination stall-config
-PROJECT --threshold 1h` using integer `m` or `h` units from `1m` through `24h`.
+follow-up with `coordination stalls PROJECT [--threshold 30m]`. The default
+interval is 30 minutes; the current local coordinator can set it with
+`coordination stall-config PROJECT --threshold 1h` using integer `m` or `h` units
+from `1m` through `24h`.
 
-Changed accepted reports and linked replies advance the clock. Workers record
-state through `llm-bus report ID --status STATUS`; recording sends no message
+An eligible unacknowledged `assign` or `review` gets one authorized linked
+`clarify` status ping after that interval from its original send time. If neither
+the original acknowledgement nor an admitted ordinary worker reply to that exact
+ping arrives, the coordinator receives one durable manual recovery notice and
+an attempted wake after another whole interval. The second wait starts at actual
+durable ping creation, or the recorded blocked attempt when admission fails.
+Delayed processing, send failure and failed or unsupported wakes never shorten
+it. At defaults, this is 30 minutes, then another 30 minutes. Missing `clarify`
+authority never causes an ordinary-text fallback. The assignment remains in place;
+follow-up grants no retry, reassignment, cancellation or approval authority.
+
+A qualifying ping reply suppresses no-response escalation without acknowledging
+the original direction or opening work. Ping acknowledgement, transport status,
+wake acceptance, monitor text and structured reports do not count as that reply.
+Only original acknowledgement transitions to acknowledged-work silence detection.
+Eligible acknowledged open assignments and reviews receive one informational
+notice per silence epoch. Changed accepted reports and linked replies advance
+that clock. Workers record state through `llm-bus report ID --status STATUS`;
+recording sends no message
 and wakes nobody. Remote evidence uses local admission times and bridge
 observations; monitor-only text and denied peers cannot refresh it. Silence
 proves neither failure nor permission to act. Sleep or lost helpers can delay
@@ -248,5 +264,8 @@ of live host compaction behavior.
 
 Before upgrading or rolling back, read
 [Mailbox compatibility and rollback](installation.md#mailbox-compatibility-and-rollback).
-Schema 16 adds local silence state without changing relay protocols; there is
-no supported in-place downgrade.
+Schema 22 adds durable acknowledgement follow-up to the existing silence state
+without changing relay protocols. Retained eligible directions keep their original
+send times; overdue follow-up resumes through normal recovery. Preserve attempt
+markers, stored envelopes and notices during recovery; never recreate a ping with
+a new identity. There is no supported in-place downgrade.

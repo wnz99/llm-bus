@@ -6,6 +6,7 @@ Last activity: 2026-11-24 - Maintenance upgrade PR #101 passed independent revie
 
 | # | Description | Status | Directory |
 |---|-------------|--------|-----------|
+| 261213-3kb | Coordination acknowledgement follow-up | Implemented and verified locally | [261213-3kb-coordination-ack-follow-up](./quick/261213-3kb-coordination-ack-follow-up/) |
 
 ## Quick Tasks Completed
 

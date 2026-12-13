@@ -115,7 +115,7 @@ class RemoteStore:
         direction: Direction | None = None,
         approval: Approval | None = None,
     ) -> dict[str, object]:
-        return outbox.enqueue(
+        sent = outbox.enqueue(
             self,
             sender,
             recipient,
@@ -126,6 +126,9 @@ class RemoteStore:
             direction=direction,
             approval=approval,
         )
+        if direction is not None or reply_to is not None:
+            stalls.schedule_messages(self.store, [cast("int", sent["id"])])
+        return sent
 
     def outgoing(self, *, after: int = 0) -> list[tuple[Envelope, str]]:
         return outbox.outgoing(self, after=after)
@@ -144,8 +147,7 @@ class RemoteStore:
 
     def set_state(self, remote_id: str, state: str) -> None:
         outbox.set_state(self, remote_id, state)
-        if state == "acknowledged":
-            stalls.schedule_remote(self.store, remote_id)
+        stalls.schedule_remote(self.store, remote_id)
 
     def admit_message(self, item: Delivery, scope: str) -> tuple[str, int | None, bool] | None:
         result = admission.admit_message(self, item, scope)

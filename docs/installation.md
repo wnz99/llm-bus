@@ -356,7 +356,7 @@ and verified mailbox schemas, and literal true booleans:
 {
   "operation": "CURRENT-OPERATION-ID",
   "wheel_sha256": "CANDIDATE-WHEEL-SHA256",
-  "mailboxes": {"/absolute/path/to/bus.sqlite3": 21},
+  "mailboxes": {"/absolute/path/to/bus.sqlite3": 22},
   "compatible_floor": "ACCEPTED-FULL-GIT-REVISION",
   "local_schema_verified": true,
   "relay_drained": true,
@@ -423,7 +423,7 @@ they can still be recovery evidence.
 
 ### Mailbox compatibility and rollback
 
-Current clients upgrade the mailbox to schema 21. Binaries supporting earlier
+Current clients upgrade the mailbox to schema 22. Binaries supporting earlier
 schemas then refuse it, so upgrade every installation sharing that mailbox
 before any session uses it. Upgrade executable, hooks, copied skill, and rule
 files together; mixed versions can disagree. Schema 17 added local unattended
@@ -432,7 +432,11 @@ Migration does not enable unattended authority or start timers. Schema 19 adds
 normalized retention ages, replay identifiers, and durable ID allocation.
 Schema 20 preserves availability ordering and deduplication after message
 deletion. Schema 21 adds the nullable saved relay retention deadline without
-rewriting a previously advertised report deadline. Migrations do not purge data.
+rewriting a previously advertised report deadline. Schema 22 adds durable
+acknowledgement follow-up attempts, reply suppression and notice markers.
+Eligible retained directions keep their original send times; normal coordinator
+recovery resumes overdue follow-up without synthetic acknowledgement.
+Migrations do not purge data.
 The next writable operation can begin bounded deletion. Before activating an
 existing mailbox, follow the [offline retention cutover](remote-bus.md#offline-retention-cutover),
 including local-only hosts and processes with an already-open mailbox.
@@ -442,7 +446,9 @@ mailbox, including during rollback. Restore backups offline only with owner
 authorization, reconcile replay identifiers and ID high-water marks, and apply
 compatible migrations and current retention before resuming access. Stop bridges
 and retain backups before recovery; never resend directions as ordinary messages
-to bypass compatibility checks. See
+to bypass compatibility checks. Stopping follow-up does not erase its attempt
+markers, messages, outbox envelopes or notices. Preserve those identities during
+recovery; never recreate a ping to replace an unknown delivery outcome. See
 [coordination installation and rollback](../skills/llm-bus/references/coordination.md#installation-and-rollback)
 and [relay migration and rollback](remote-bus.md#migration-and-rollback).
 

@@ -315,9 +315,10 @@ Preview is read-only and requires an existing database. For a fresh missing
 mailbox, run `migrate`, then `verify`, then `maintenance resume`; omit the initial
 preview. Migration constructs the accepted candidate's `Store` without normal
 writable activity or purge.
-Verification checks integrity, foreign keys and schema. These commands neither
-authorize deletion nor replace the [offline retention cutover](remote-bus.md#offline-retention-cutover).
-Follow that runbook before migrating existing mailboxes and before their activation.
+Verification checks integrity, foreign keys and schema. For an existing
+mailbox, follow the local-only 21-to-22 procedure below if eligible. Otherwise
+follow the [offline retention cutover](remote-bus.md#offline-retention-cutover)
+before migrating and activating it. These commands do not authorize deletion.
 
 For unchanged compatible schemas, run `llm-bus maintenance resume`. The same
 command releases a proven-absent mailbox initialized by the accepted candidate
@@ -347,7 +348,31 @@ different failure: it remains held and cannot be accepted merely by retrying or
 observing a file. Inspect status and use the recovery procedure below; automatic
 recovery from an unverified initialization crash is not promised.
 
-Other schema activation requires `llm-bus maintenance resume --evidence FILE`.
+Existing-mailbox schema activation requires `llm-bus maintenance resume --evidence FILE`.
+For a local-only schema 21-to-22 upgrade, establish the maintenance hold and
+back up every mailbox while access is stopped. Verify the backups, then run
+`preview`, `migrate`, and `verify` for each recorded mailbox. Use this owner-only
+mode-0600 evidence file to confirm that no caller uses a relay:
+
+```json
+{
+  "operation": "CURRENT-OPERATION-ID",
+  "wheel_sha256": "CANDIDATE-WHEEL-SHA256",
+  "mailboxes": {"/absolute/path/to/bus.sqlite3": 22},
+  "compatible_floor": "ACCEPTED-FULL-GIT-REVISION",
+  "local_only": true,
+  "local_schema_verified": true,
+  "offline_backup_verified": true
+}
+```
+
+Resume checks that all held mailboxes started on schema 21, the installed
+client used schema 21, and every migrated mailbox is on schema 22. It also checks
+for a configured relay, retained relay state, and retention deletion candidates.
+Any of these requires full cutover evidence. Include backups and alternate relay
+configuration in the stopped-access inventory review before attesting `local_only`.
+
+Other existing-mailbox upgrades use the full cutover evidence below.
 The owner-only mode-0600 JSON file
 must contain exactly the following fields, with actual identities from status
 and verified mailbox schemas, and literal true booleans:
@@ -368,10 +393,9 @@ and verified mailbox schemas, and literal true booleans:
 
 Include every recorded mailbox. The initial floor is the candidate revision;
 later releases retain that floor and must prove ancestry. Unknown compatibility
-keeps the hold. Existing-mailbox cutover evidence has no not-applicable form,
-including on a machine without a relay. If those statements cannot truthfully
-describe completed work and approval, keep the hold and report the unsupported
-cutover. The proven-absent initialization path creates no cutover evidence and
+keeps the hold. If the required statements cannot truthfully describe completed
+work and approval, keep the hold and report the unsupported cutover. The
+proven-absent initialization path creates no cutover evidence and
 asserts no relay drain or deletion approval. Do not fabricate either assertion.
 A successful installation, help probe, relay response or bus message cannot
 supply these approvals.
@@ -437,9 +461,9 @@ acknowledgement follow-up attempts, reply suppression and notice markers.
 Eligible retained directions keep their original send times; normal coordinator
 recovery resumes overdue follow-up without synthetic acknowledgement.
 Migrations do not purge data.
-The next writable operation can begin bounded deletion. Before activating an
-existing mailbox, follow the [offline retention cutover](remote-bus.md#offline-retention-cutover),
-including local-only hosts and processes with an already-open mailbox.
+The next writable operation can begin bounded deletion. Follow the
+[activation procedure above](#compatibility-verification-and-resume) for each
+existing mailbox, including those held open by other processes before maintenance.
 
 There is no supported in-place schema downgrade. Keep older code off an activated
 mailbox, including during rollback. Restore backups offline only with owner

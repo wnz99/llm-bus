@@ -16,6 +16,7 @@ import subprocess
 import sys
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -114,14 +115,14 @@ def _isolate_environment(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _previous_wheel(home: Path, checkout: Path, previous_schema: int) -> Path:
     wheel_root = home / "previous-artifact"
-    if previous_schema == 18:
-        old_source = home / "schema-18-source"
+    if previous_schema != SCHEMA_VERSION:
+        old_source = home / f"schema-{previous_schema}-source"
         shutil.copytree(checkout, old_source, ignore=shutil.ignore_patterns(".git"))
         schema = old_source / "src/llm_bus/mailbox/schema.py"
         source = schema.read_text()
         current_schema = f"\nSCHEMA_VERSION = {SCHEMA_VERSION}\n"
         assert source.count(current_schema) == 1
-        schema.write_text(source.replace(current_schema, "\nSCHEMA_VERSION = 18\n"))
+        schema.write_text(source.replace(current_schema, f"\nSCHEMA_VERSION = {previous_schema}\n"))
         _run([UV, "build", "--wheel", "--out-dir", str(wheel_root), str(old_source)])
         wheel = next(wheel_root.glob("*.whl"))
     else:
@@ -141,7 +142,8 @@ def managed_install(
     home.mkdir()
     _isolate_environment(home, monkeypatch)
     selected = cast("object", getattr(request, "param", SCHEMA_VERSION))
-    previous_schema = 18 if selected == 18 else SCHEMA_VERSION
+    previous_schema = selected if selected in {18, 21} else SCHEMA_VERSION
+    assert isinstance(previous_schema, int)
     wheel = _previous_wheel(home, checkout, previous_schema)
     _run(
         [
@@ -178,10 +180,13 @@ def managed_install(
                     database.execute("DROP INDEX messages_retention")
                     database.execute("ALTER TABLE messages DROP COLUMN retention_at")
                 database.execute(f"PRAGMA user_version={previous_schema}")
-                database.execute(
-                    "CREATE TABLE replay_guard (uuid TEXT PRIMARY KEY, high_water INTEGER)"
-                )
-                database.execute("INSERT INTO replay_guard VALUES ('keep-uuid', 123)")
+                if previous_schema == 21:
+                    database.execute("DROP TABLE coordination_ack_followups")
+                else:
+                    database.execute(
+                        "CREATE TABLE replay_guard (uuid TEXT PRIMARY KEY, high_water INTEGER)"
+                    )
+                    database.execute("INSERT INTO replay_guard VALUES ('keep-uuid', 123)")
                 database.commit()
         mailbox.chmod(0o600)
     inventory = home / "inventory.json"
@@ -859,6 +864,110 @@ def test_schema_activation_requires_bound_owner_evidence(managed: Managed) -> No
     assert managed.invoke("list").stdout == APPROVED
     with closing(sqlite3.connect(managed.mailbox)) as database:
         assert database.execute("SELECT * FROM replay_guard").fetchall() == [("keep-uuid", 123)]
+
+
+def _reject_relay_availability(managed: Managed, evidence: Path) -> None:
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute(
+            "INSERT INTO coordination_availability_events "
+            "VALUES (1,'grant','peer/repo/codex:worker','2000','event','test','scope','project','gen')"
+        )
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM coordination_availability_events")
+        db.execute(
+            "INSERT INTO coordination_grants "
+            "VALUES ('scope','project','test','grant','gen','test','[]',NULL,NULL)"
+        )
+        db.execute("INSERT INTO coordination_local_availability VALUES ('grant',1,'remote-id')")
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("UPDATE coordination_local_availability SET remote_id=NULL")
+        db.execute(
+            "INSERT INTO coordination_targets VALUES "
+            "('scope','project','peer/repo/codex:worker','grant','gen')"
+        )
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM coordination_targets")
+        db.commit()
+
+
+@pytest.mark.parametrize("managed", [21], indirect=True)
+def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_BUS_CONFIG", raising=False)
+    managed.install()
+    for action in ("preview", "migrate", "verify"):
+        generations.candidate_operation(managed.home, action, str(managed.mailbox))
+    state = managed.state()
+    candidate = cast("dict[str, object]", state["candidate"])
+    evidence = managed.home / "local-cutover.json"
+    evidence.write_text(
+        json.dumps(
+            {
+                "operation": state["operation"],
+                "wheel_sha256": candidate["wheel_sha256"],
+                "mailboxes": {str(managed.mailbox): 22},
+                "compatible_floor": candidate["revision"],
+                "local_only": True,
+                "local_schema_verified": True,
+                "offline_backup_verified": True,
+            }
+        )
+    )
+    evidence.chmod(0o600)
+    with monkeypatch.context() as context:
+        context.setenv("LLM_BUS_CONFIG", str(managed.home / "missing.toml"))
+        with pytest.raises(BusError, match="Remote configuration"):
+            generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("ALTER TABLE remote_replay_guard RENAME TO replay_guard_case_test")
+        db.execute("ALTER TABLE replay_guard_case_test RENAME TO REMOTE_REPLAY_GUARD")
+        db.execute("INSERT INTO remote_replay_guard VALUES ('keep-uuid')")
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM remote_replay_guard")
+        db.execute(
+            "INSERT INTO agents(address,kind,project,scope,last_seen) "
+            "VALUES ('test','codex','repo','scope','2000')"
+        )
+        db.execute("INSERT INTO session_publications VALUES ('test',1,'{}')")
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM session_publications")
+        db.commit()
+    _reject_relay_availability(managed, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute(
+            "INSERT INTO messages(sender,recipient,body,sent_at,retention_at) "
+            "VALUES ('test','test','keep',?,'2000-01-01T00:00:00.000Z')",
+            (datetime.now(UTC).isoformat(),),
+        )
+        db.commit()
+    with pytest.raises(BusError, match="stored retention candidates"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("UPDATE messages SET sent_at=retention_at")
+        db.commit()
+    with pytest.raises(BusError, match="retention candidates"):
+        generations.resume(managed.home, evidence)
+    assert managed.state()["phase"] == "held"
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM messages")
+        db.commit()
+    active = generations.resume(managed.home, evidence)
+    assert active["phase"] == "active"
+    assert active["compatibility_floor"] == candidate["revision"]
 
 
 @pytest.mark.parametrize("managed", ["fresh-nested"], indirect=True)

@@ -16,6 +16,7 @@ import subprocess
 import sys
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -905,8 +906,14 @@ def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.Monkey
         )
         db.execute(
             "INSERT INTO messages(sender,recipient,body,sent_at,retention_at) "
-            "VALUES ('test','test','keep','2000-01-01T00:00:00Z','2000-01-01T00:00:00.000Z')"
+            "VALUES ('test','test','keep',?,'2000-01-01T00:00:00.000Z')",
+            (datetime.now(UTC).isoformat(),),
         )
+        db.commit()
+    with pytest.raises(BusError, match="stored retention candidates"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("UPDATE messages SET sent_at=retention_at")
         db.commit()
     with pytest.raises(BusError, match="retention candidates"):
         generations.resume(managed.home, evidence)

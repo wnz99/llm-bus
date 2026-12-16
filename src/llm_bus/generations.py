@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from contextlib import closing
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from llm_bus import maintenance as gate
 from llm_bus.cli import upgrade as build
@@ -41,8 +41,12 @@ from llm_bus.hosts.hooks import (
 )
 from llm_bus.hosts.settings import CODEX_HOME_ENV, remember_codex_home
 from llm_bus.mailbox.preview import preview
+from llm_bus.mailbox.retention_schema import normalize_age
 from llm_bus.mailbox.schema import ACK_FOLLOWUP_SCHEMA_VERSION, REPORT_RETENTION_SCHEMA_VERSION
 from llm_bus.policy.config import CONFIG_ENV
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # Journal fields and boundary diagnostics are explicit protocol vocabulary.
 # pylint: disable=clean-code-business-policy-literal
@@ -440,27 +444,45 @@ def _verify_local_schema_22(home: Path, baseline: object, schemas: dict[str, int
     ):
         raise BusError("Local-only evidence requires every mailbox to migrate from schema 21 to 22")
     config = home / ".config/llm-bus/config.toml"
-    if CONFIG_ENV in os.environ or os.path.lexists(config):
+    if CONFIG_ENV in os.environ:
+        raise BusError("Remote configuration requires full cutover evidence")
+    try:
+        config.lstat()
+    except FileNotFoundError:
+        pass
+    else:
         raise BusError("Remote configuration requires full cutover evidence")
     for mailbox in schemas:
-        path = Path(mailbox)
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
-            tables = cast(
-                "list[tuple[str]]",
-                database.execute(
-                    "SELECT name FROM sqlite_schema WHERE type='table' "
-                    "AND (name GLOB 'remote_*' OR name='replay_guard')"
-                ).fetchall(),
-            )
-            for (table,) in tables:
-                identifier = table.replace('"', '""')
-                # SQLite identifiers cannot bind as parameters. Quote the schema name above.
-                query = f'SELECT 1 FROM "{identifier}" LIMIT 1'  # noqa: S608
-                if database.execute(query).fetchone():
-                    raise BusError("Mailbox contains relay state; full cutover evidence required")
-        counts = preview(path)
-        if any(_object(counts[key], key)["candidates"] != 0 for key in ("messages", "monitors")):
-            raise BusError("Mailbox has retention candidates; full cutover evidence required")
+        _verify_local_mailbox(Path(mailbox))
+
+
+def _verify_local_mailbox(path: Path) -> None:
+    counts = preview(path)
+    if any(_object(counts[key], key)["candidates"] != 0 for key in ("messages", "monitors")):
+        raise BusError("Mailbox has retention candidates; full cutover evidence required")
+    cutoff = str(counts["retention_cutoff"])
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
+        tables = cast(
+            "list[tuple[str]]",
+            database.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' "
+                "AND (name GLOB 'remote_*' OR name='replay_guard')"
+            ).fetchall(),
+        )
+        for (table,) in tables:
+            identifier = table.replace('"', '""')
+            # SQLite identifiers cannot bind as parameters. Quote the schema name above.
+            query = f'SELECT 1 FROM "{identifier}" LIMIT 1'  # noqa: S608
+            if database.execute(query).fetchone():
+                raise BusError("Mailbox contains relay state; full cutover evidence required")
+        ages = cast(
+            "Iterable[tuple[str | None]]", database.execute("SELECT retention_at FROM messages")
+        )
+        for (age,) in ages:
+            if age is None or normalize_age(age) != age:
+                raise BusError("Mailbox has invalid stored retention timestamps")
+            if age <= cutoff:
+                raise BusError("Mailbox has stored retention candidates; full cutover required")
 
 
 def _read_cutover_evidence(path: Path, expected: dict[str, object]) -> dict[str, object]:

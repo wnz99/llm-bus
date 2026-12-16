@@ -894,6 +894,8 @@ def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.Monkey
         with pytest.raises(BusError, match="Remote configuration"):
             generations.resume(managed.home, evidence)
     with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("ALTER TABLE remote_replay_guard RENAME TO replay_guard_case_test")
+        db.execute("ALTER TABLE replay_guard_case_test RENAME TO REMOTE_REPLAY_GUARD")
         db.execute("INSERT INTO remote_replay_guard VALUES ('keep-uuid')")
         db.commit()
     with pytest.raises(BusError, match="contains relay state"):

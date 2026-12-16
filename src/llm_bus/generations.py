@@ -40,6 +40,9 @@ from llm_bus.hosts.hooks import (
     settings_kind,
 )
 from llm_bus.hosts.settings import CODEX_HOME_ENV, remember_codex_home
+from llm_bus.mailbox.preview import preview
+from llm_bus.mailbox.schema import ACK_FOLLOWUP_SCHEMA_VERSION, REPORT_RETENTION_SCHEMA_VERSION
+from llm_bus.policy.config import CONFIG_ENV
 
 # Journal fields and boundary diagnostics are explicit protocol vocabulary.
 # pylint: disable=clean-code-business-policy-literal
@@ -430,8 +433,62 @@ def mailbox_schemas(state: dict[str, object]) -> dict[str, int]:
     return result
 
 
+def _verify_local_schema_22(home: Path, baseline: object, schemas: dict[str, int]) -> None:
+    """Verify the local-only path for the additive acknowledgement migration."""
+    if baseline != dict.fromkeys(schemas, REPORT_RETENTION_SCHEMA_VERSION) or any(
+        schema != ACK_FOLLOWUP_SCHEMA_VERSION for schema in schemas.values()
+    ):
+        raise BusError("Local-only evidence requires every mailbox to migrate from schema 21 to 22")
+    config = home / ".config/llm-bus/config.toml"
+    if CONFIG_ENV in os.environ or os.path.lexists(config):
+        raise BusError("Remote configuration requires full cutover evidence")
+    for mailbox in schemas:
+        path = Path(mailbox)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
+            tables = cast(
+                "list[tuple[str]]",
+                database.execute(
+                    "SELECT name FROM sqlite_schema WHERE type='table' "
+                    "AND (name GLOB 'remote_*' OR name='replay_guard')"
+                ).fetchall(),
+            )
+            for (table,) in tables:
+                identifier = table.replace('"', '""')
+                # SQLite identifiers cannot bind as parameters. Quote the schema name above.
+                query = f'SELECT 1 FROM "{identifier}" LIMIT 1'  # noqa: S608
+                if database.execute(query).fetchone():
+                    raise BusError("Mailbox contains relay state; full cutover evidence required")
+        counts = preview(path)
+        if any(_object(counts[key], key)["candidates"] != 0 for key in ("messages", "monitors")):
+            raise BusError("Mailbox has retention candidates; full cutover evidence required")
+
+
+def _read_cutover_evidence(path: Path, expected: dict[str, object]) -> dict[str, object]:
+    gate.owned(path)
+    evidence = gate.json_object(path)
+    if evidence.get("local_only") is True:
+        approvals = ("local_only", "local_schema_verified", "offline_backup_verified")
+    else:
+        approvals = (
+            "local_schema_verified",
+            "relay_drained",
+            "first_deletion_approved",
+            "retention_preview_verified",
+            "replay_high_water_verified",
+        )
+    expected_fields = dict(expected)
+    for key in approvals:
+        expected_fields[key] = True
+    if evidence != expected_fields or any(evidence.get(key) is not True for key in approvals):
+        raise BusError("Cutover evidence does not bind the exact candidate, floor and mailbox set")
+    return evidence
+
+
 def _compatible(
-    state: dict[str, object], candidate: dict[str, object], evidence_path: Path | None
+    home: Path,
+    state: dict[str, object],
+    candidate: dict[str, object],
+    evidence_path: Path | None,
 ) -> dict[str, object]:
     state = dict(state)
     schemas = mailbox_schemas(state)
@@ -471,30 +528,19 @@ def _compatible(
     if (baseline != schemas or maximum != initial_schema) and not fresh_only:
         if evidence_path is None:
             raise BusError("Schema activation requires --evidence FILE; hold retained")
-        gate.owned(evidence_path)
-        evidence = gate.json_object(evidence_path)
-        expected = {
-            "operation": state["operation"],
-            "wheel_sha256": candidate["wheel_sha256"],
-            "mailboxes": schemas,
-            "compatible_floor": floor or candidate["revision"],
-            "local_schema_verified": True,
-            "relay_drained": True,
-            "first_deletion_approved": True,
-            "retention_preview_verified": True,
-            "replay_high_water_verified": True,
-        }
-        approvals = (
-            "local_schema_verified",
-            "relay_drained",
-            "first_deletion_approved",
-            "retention_preview_verified",
-            "replay_high_water_verified",
+        evidence = _read_cutover_evidence(
+            evidence_path,
+            {
+                "operation": state["operation"],
+                "wheel_sha256": candidate["wheel_sha256"],
+                "mailboxes": schemas,
+                "compatible_floor": floor or candidate["revision"],
+            },
         )
-        if evidence != expected or any(evidence.get(key) is not True for key in approvals):
-            raise BusError(
-                "Cutover evidence does not bind the exact candidate, floor and mailbox set"
-            )
+        if evidence.get("local_only") is True:
+            if initial_schema != REPORT_RETENTION_SCHEMA_VERSION:
+                raise BusError("Local-only evidence requires a schema 21 installed client")
+            _verify_local_schema_22(home, cast("object", baseline), schemas)
         state["compatibility_floor"] = floor or candidate["revision"]
         state["cutover_evidence"] = evidence
     return state
@@ -604,7 +650,7 @@ def _release(
     if state.get("uninstalling") is True:
         raise BusError("Finish recorded uninstall before starting another operation")
     candidate = verify_generation(_object(state.get("candidate"), "candidate"))
-    state = _compatible(state, candidate, evidence_path)
+    state = _compatible(runtime.home, state, candidate, evidence_path)
     _verify_integrations(runtime, state)
     state["candidate"] = candidate
     state["phase"] = "verified"
@@ -952,7 +998,7 @@ def recover(home: Path, generation: str | None = None) -> dict[str, object]:
             else next((item for item in records if item.get("id") == generation), None)
         )
         candidate = verify_generation(_object(record, "recorded recovery generation"))
-        state = _compatible(state, candidate, None)
+        state = _compatible(runtime.home, state, candidate, None)
         if candidate.get("skill_sha256") is None:
             raise BusError(
                 "Previous artifact has no verified skill copy; reinstall accepted source"

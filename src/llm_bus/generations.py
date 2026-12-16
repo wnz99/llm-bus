@@ -467,7 +467,8 @@ def _verify_local_mailbox(path: Path) -> None:
             database.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' "
                 "AND (lower(name) GLOB 'remote_*' "
-                "OR lower(name) IN ('replay_guard','session_publications'))"
+                "OR lower(name) IN ('replay_guard','session_publications',"
+                "'coordination_availability_events'))"
             ).fetchall(),
         )
         for (table,) in tables:
@@ -476,6 +477,13 @@ def _verify_local_mailbox(path: Path) -> None:
             query = f'SELECT 1 FROM "{identifier}" LIMIT 1'  # noqa: S608
             if database.execute(query).fetchone():
                 raise BusError("Mailbox contains relay state; full cutover evidence required")
+        if database.execute(
+            "SELECT 1 FROM coordination_local_availability WHERE remote_id IS NOT NULL "
+            "UNION ALL SELECT 1 FROM agents WHERE kind='remote' "
+            "UNION ALL SELECT 1 FROM messages WHERE sender_scope GLOB 'remote:*' "
+            "OR recipient_scope GLOB 'remote:*' LIMIT 1"
+        ).fetchone():
+            raise BusError("Mailbox contains relay state; full cutover evidence required")
         ages = cast(
             "Iterable[tuple[str | None]]", database.execute("SELECT retention_at FROM messages")
         )

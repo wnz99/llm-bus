@@ -866,6 +866,30 @@ def test_schema_activation_requires_bound_owner_evidence(managed: Managed) -> No
         assert database.execute("SELECT * FROM replay_guard").fetchall() == [("keep-uuid", 123)]
 
 
+def _reject_relay_availability(managed: Managed, evidence: Path) -> None:
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute(
+            "INSERT INTO coordination_availability_events "
+            "VALUES (1,'grant','peer/repo/codex:worker','2000','event','test','scope','project','gen')"
+        )
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM coordination_availability_events")
+        db.execute(
+            "INSERT INTO coordination_grants "
+            "VALUES ('scope','project','test','grant','gen','test','[]',NULL,NULL)"
+        )
+        db.execute("INSERT INTO coordination_local_availability VALUES ('grant',1,'remote-id')")
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("UPDATE coordination_local_availability SET remote_id=NULL")
+        db.commit()
+
+
 @pytest.mark.parametrize("managed", [21], indirect=True)
 def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LLM_BUS_CONFIG", raising=False)
@@ -912,6 +936,9 @@ def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.Monkey
         generations.resume(managed.home, evidence)
     with closing(sqlite3.connect(managed.mailbox)) as db:
         db.execute("DELETE FROM session_publications")
+        db.commit()
+    _reject_relay_availability(managed, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
         db.execute(
             "INSERT INTO messages(sender,recipient,body,sent_at,retention_at) "
             "VALUES ('test','test','keep',?,'2000-01-01T00:00:00.000Z')",

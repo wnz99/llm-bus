@@ -481,7 +481,11 @@ def _verify_local_mailbox(path: Path) -> None:
             "SELECT 1 FROM coordination_local_availability WHERE remote_id IS NOT NULL "
             "UNION ALL SELECT 1 FROM agents WHERE kind='remote' "
             "UNION ALL SELECT 1 FROM messages WHERE sender_scope GLOB 'remote:*' "
-            "OR recipient_scope GLOB 'remote:*' LIMIT 1"
+            "OR recipient_scope GLOB 'remote:*' "
+            "UNION ALL SELECT 1 FROM coordination_targets WHERE recipient GLOB '*/*/*:*' "
+            "UNION ALL SELECT 1 FROM coordination_projects WHERE coordinator GLOB '*/*/*:*' "
+            "UNION ALL SELECT 1 FROM coordination_grants WHERE recipient GLOB '*/*/*:*' "
+            "OR coordinator GLOB '*/*/*:*' LIMIT 1"
         ).fetchone():
             raise BusError("Mailbox contains relay state; full cutover evidence required")
         ages = cast(

@@ -887,6 +887,15 @@ def _reject_relay_availability(managed: Managed, evidence: Path) -> None:
         generations.resume(managed.home, evidence)
     with closing(sqlite3.connect(managed.mailbox)) as db:
         db.execute("UPDATE coordination_local_availability SET remote_id=NULL")
+        db.execute(
+            "INSERT INTO coordination_targets VALUES "
+            "('scope','project','peer/repo/codex:worker','grant','gen')"
+        )
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM coordination_targets")
         db.commit()
 
 

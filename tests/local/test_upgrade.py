@@ -906,6 +906,12 @@ def test_local_schema_22_activation(managed: Managed, monkeypatch: pytest.Monkey
             "INSERT INTO agents(address,kind,project,scope,last_seen) "
             "VALUES ('test','codex','repo','scope','2000')"
         )
+        db.execute("INSERT INTO session_publications VALUES ('test',1,'{}')")
+        db.commit()
+    with pytest.raises(BusError, match="contains relay state"):
+        generations.resume(managed.home, evidence)
+    with closing(sqlite3.connect(managed.mailbox)) as db:
+        db.execute("DELETE FROM session_publications")
         db.execute(
             "INSERT INTO messages(sender,recipient,body,sent_at,retention_at) "
             "VALUES ('test','test','keep',?,'2000-01-01T00:00:00.000Z')",

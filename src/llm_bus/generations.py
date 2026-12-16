@@ -466,7 +466,8 @@ def _verify_local_mailbox(path: Path) -> None:
             "list[tuple[str]]",
             database.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' "
-                "AND (lower(name) GLOB 'remote_*' OR lower(name)='replay_guard')"
+                "AND (lower(name) GLOB 'remote_*' "
+                "OR lower(name) IN ('replay_guard','session_publications'))"
             ).fetchall(),
         )
         for (table,) in tables:

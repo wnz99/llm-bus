@@ -142,6 +142,48 @@ def test_remote_join_retry_and_assignment_grant(
         assert db.execute("SELECT count(*) FROM coordination_messages").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("permitted", [True, False])
+def test_remote_leave_uses_message_policy(tmp_path: Path, *, permitted: bool) -> None:
+    store, config = setup_machine(tmp_path, "b")
+    enroll(store, config, direction_fixture())
+    cwd = str(tmp_path / "repo")
+    worker = "claude:recipient"
+    cli.run(store, {"command": "join", "project": "demo"}, worker, cwd)
+    if not permitted:
+        path = Path(environ["LLM_BUS_CONFIG"])
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "send_messages = true", "send_messages = false"
+            ),
+            encoding="utf-8",
+        )
+
+    args = {"command": "leave", "project": "demo"}
+    departure = cast("dict[str, object]", cli.run(store, dict(args), worker, cwd)["departure"])
+    assert "departure" not in cli.run(store, dict(args), worker, cwd)
+    with store.transaction() as db:
+        enrollments = db.execute(
+            "SELECT 1 FROM coordination_enrollments WHERE address=?", (worker,)
+        ).fetchall()
+        assert enrollments == []
+    outgoing = RemoteStore(store, config.connection).outgoing()
+    if permitted:
+        assert departure["status"] == "queued_local"
+        notice, status = next(item for item in outgoing if item[0]["id"] == departure["remote_id"])
+        assert status == "queued_local"
+        assert notice["recipient"] == "a/xyz/codex:sender"
+        assert notice["body"] == "Worker claude:recipient left coordination project demo."
+        assert "availability" not in notice
+        assert "coordination" not in notice
+        assert len(outgoing) == 2
+    else:
+        assert departure == {
+            "status": "unavailable",
+            "reason": "Local capability policy: message sending is disabled for this peer",
+        }
+        assert len(outgoing) == 1
+
+
 def test_remote_join_dedup_survives_purged_notice(tmp_path: Path) -> None:
     store, config = setup_machine(tmp_path, "b")
     enroll(store, config, direction_fixture())

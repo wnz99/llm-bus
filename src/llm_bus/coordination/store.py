@@ -191,6 +191,30 @@ def enroll(db: Connection, record: dict[str, object], address: str, role: str) -
     )
 
 
+def leave(db: Connection, record: dict[str, object], address: str) -> bool:
+    """Clear enrollment and claims. Return whether a current worker left."""
+    key = (record["scope"], record["project_id"])
+    enrollment = cast(
+        "tuple[str, str] | None",
+        db.execute(
+            "SELECT role,generation FROM coordination_enrollments "
+            "WHERE scope=? AND project_id=? AND address=?",
+            (*key, address),
+        ).fetchone(),
+    )
+    if enrollment is not None:
+        end_session_consents(db, address)
+        db.execute(
+            "DELETE FROM coordination_enrollments WHERE scope=? AND project_id=? AND address=?",
+            (*key, address),
+        )
+    db.execute(
+        "DELETE FROM coordination_claims WHERE address=? AND scope=? AND project_id=?",
+        (address, *key),
+    )
+    return enrollment == ("worker", record["generation"])
+
+
 def end_session_consents(db: Connection, address: str) -> None:
     """End automatic consent without altering explicit owner grant lifetimes."""
     now = datetime.now(UTC).isoformat()

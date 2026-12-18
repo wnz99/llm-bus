@@ -40,6 +40,45 @@ def test_owner_join_and_durable_arrival(tmp_path: Path) -> None:
         assert db.execute("SELECT count(*) FROM coordination_local_availability").fetchone()[0] == 2
 
 
+def test_leave_stores_one_notice_before_requesting_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mailbox = Store(tmp_path / "bus.sqlite3")
+    create(mailbox, tmp_path)
+    worker = "claude:worker"
+    invoke(mailbox, tmp_path, "join", "demo", address=worker)
+    wake_ids: list[int] = []
+
+    def wake(store: Store, recipient: str, *, trigger_id: int) -> dict[str, str]:
+        wake_ids.append(trigger_id)
+        assert recipient == "codex:owner"
+        with store.transaction() as db:
+            enrollments = db.execute(
+                "SELECT 1 FROM coordination_enrollments WHERE address=?", (worker,)
+            ).fetchall()
+            consents = db.execute(
+                "SELECT 1 FROM coordination_session_consents WHERE address=? AND ended_at IS NULL",
+                (worker,),
+            ).fetchall()
+            assert enrollments == []
+            assert consents == []
+        notice = next(message for message in store.inbox(recipient) if message["id"] == trigger_id)
+        assert notice["sender"] == worker
+        assert notice["body"] == "Worker claude:worker left coordination project demo."
+        return {"status": "unsupported"}
+
+    monkeypatch.setattr("llm_bus.coordination.cli.dispatch_pending", wake)
+    result = invoke(mailbox, tmp_path, "leave", "demo", address=worker)
+    assert result["departure"] == {
+        "id": wake_ids[0],
+        "status": "stored",
+        "wake": {"status": "unsupported"},
+    }
+    retry = invoke(mailbox, tmp_path, "coordination", "leave", "demo", address=worker)
+    assert "departure" not in retry
+    assert len(wake_ids) == 1
+
+
 def test_scope_change_keeps_consent_and_pauses_authority(tmp_path: Path) -> None:
     mailbox = Store(tmp_path / "bus.sqlite3")
     record = create(mailbox, tmp_path)

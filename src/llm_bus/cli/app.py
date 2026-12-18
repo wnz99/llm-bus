@@ -201,7 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901, PLR0912 - com
         kind, session_id = host_identity(dict(os.environ), store)
         require_main_agent(f"{kind}:{session_id}")
         project = str(Path.cwd().resolve())
-        if command in {"coordinate", "join", "coordination"}:
+        if command in {"coordinate", "join", "leave", "coordination"}:
             if command in {"coordinate", "join"}:
                 store.register(
                     kind,

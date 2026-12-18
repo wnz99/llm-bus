@@ -31,12 +31,15 @@ machine; presenting it does not supply consent.
 ```sh
 llm-bus --format agent coordination revoke PROJECT --recipient claude:WORKER_ID
 llm-bus --format agent coordination revoke PROJECT
-llm-bus --format agent coordination leave PROJECT
+llm-bus --format agent leave PROJECT
 llm-bus --format agent coordination replace PROJECT --coordinator codex:NEW_ID --generation FRESH_UUID
 ```
 
 Recipient revoke removes that enrollment; project revoke suspends the project.
 `leave` removes only the current session's enrollment. Records/history remain.
+A current worker's departure queues an informational coordinator notice. Check
+the result's `departure` field for storage, remote queueing, or a delivery
+policy failure.
 Revoke, leave and replacement also clear the affected workers' ticket/branch
 claims, so approvals for them stop verifying; a replaced generation starts
 without a delegation and bindings, and the new coordinator delegates again with

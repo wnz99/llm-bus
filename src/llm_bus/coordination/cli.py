@@ -30,7 +30,7 @@ from llm_bus.coordination import (
 )
 from llm_bus.coordination import instructions as instructions_store
 from llm_bus.coordination.authority import project_execution_allowed
-from llm_bus.coordination.availability import record_local, record_remote
+from llm_bus.coordination.availability import record_departure, record_local, record_remote
 from llm_bus.coordination.models import (
     OPERATIONS,
     branch_name,
@@ -95,6 +95,7 @@ def add_parsers(  # pylint: disable=too-many-statements
     join = add_parser("join", help="Owner consents and enrolls this main session")
     join.add_argument("project")
     join.add_argument("--narrow", action="append", metavar=NARROW_ITEM)
+    add_parser("leave", help="Leave a project and notify its coordinator").add_argument("project")
     actions = add_parser("coordination").add_subparsers(dest="action", required=True)
     _amend_parser(actions.add_parser)
     _gate_parsers(actions.add_parser)
@@ -440,6 +441,7 @@ def run(  # noqa: C901, PLR0912, PLR0915 - owner action dispatch
         if action == "coordinate":
             _check_resume(db, record, args, address, new=new_project)
         remote_notice = None
+        departure = None
         outcome: ActionResult | None = None
         if action in ACTIONS:
             outcome = ACTIONS[action](db, record, args, address)
@@ -449,6 +451,10 @@ def run(  # noqa: C901, PLR0912, PLR0915 - owner action dispatch
             delegation.bind(db, record, grant_id, cast("list[str] | None", args.get("narrow")))
             remote_notice = record_remote(db, mailbox, record, address, grant_id, cwd=cwd)
             notice_id = None
+        elif action == "leave":
+            notice_id = None
+            if store.leave(db, record, address):
+                departure = record_departure(db, mailbox, record, address, cwd=cwd)
         else:
             notice_id = _transition(db, action, record, args, address)
         runs.reconcile(db, record, now=datetime.now(UTC))
@@ -462,6 +468,8 @@ def run(  # noqa: C901, PLR0912, PLR0915 - owner action dispatch
             result["unattended"] = runs.status(db, record, address)
         if remote_notice is not None:
             result["availability"] = remote_notice
+        if departure is not None:
+            result["departure"] = departure
     _schedule_default(action, label, result)
     if action == "coordinate":
         stalls.apply_for_coordinator(mailbox, address)
@@ -472,6 +480,10 @@ def run(  # noqa: C901, PLR0912, PLR0915 - owner action dispatch
     if notice_id is not None:
         result["availability_wake"] = dispatch_pending(
             mailbox, str(record["coordinator"]), trigger_id=notice_id
+        )
+    if departure is not None and departure["status"] == "stored":
+        departure["wake"] = dispatch_pending(
+            mailbox, str(record["coordinator"]), trigger_id=cast("int", departure["id"])
         )
     if _teaches_role(action, args, address):
         # Reuse hook guidance text; command success must teach the current role rules.
@@ -1028,24 +1040,6 @@ def _transition(  # noqa: C901, PLR0912 - bounded CLI action dispatch
                 uuid4_string(str(args["grant_id"])),
                 record["generation"],
             ),
-        )
-    elif action == "leave":
-        if (
-            db.execute(
-                "SELECT 1 FROM coordination_enrollments "
-                "WHERE scope=? AND project_id=? AND address=?",
-                (*key, address),
-            ).fetchone()
-            is not None
-        ):
-            store.end_session_consents(db, address)
-        db.execute(
-            "DELETE FROM coordination_enrollments WHERE scope=? AND project_id=? AND address=?",
-            (*key, address),
-        )
-        db.execute(
-            "DELETE FROM coordination_claims WHERE address=? AND scope=? AND project_id=?",
-            (address, *key),
         )
     elif action == "revoke":
         _revoke(db, record, args.get("recipient"))

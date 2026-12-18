@@ -44,7 +44,7 @@ def test_explicit_grant_dedup_survives_ack_leave_and_reopen(tmp_path: Path) -> N
     assert first["grants"] == second["grants"]
     mailbox.end_session("claude", "worker")
     with mailbox.transaction() as db:
-        assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM messages").fetchone()[0] == 3
         assert db.execute("SELECT revoked_at FROM coordination_grants").fetchone()[0] is None
 
 

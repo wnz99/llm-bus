@@ -1,4 +1,4 @@
-"""Durable informational local arrivals; these records confer no authority."""
+"""Durable informational worker arrivals and departures."""
 
 from datetime import UTC
 from sqlite3 import Connection
@@ -180,3 +180,31 @@ def record_local(
         (grant_id, message["id"]),
     )
     return message["id"]
+
+
+def record_departure(
+    db: Connection, mailbox: Store, record: dict[str, object], worker: str, *, cwd: str
+) -> dict[str, object]:
+    """Store an informational departure in the caller's leave transaction."""
+    # pylint: disable=clean-code-commented-out-code,import-outside-toplevel,cyclic-import
+    # Import here because remote admission already depends on this module.
+    from llm_bus.remote.outgoing import enqueue_remote  # noqa: PLC0415
+
+    recipient = str(record["coordinator"])
+    body = f"Worker {worker} left coordination project {record['label']}."
+    try:
+        if "/" not in recipient:
+            message = send_in_transaction(db, worker, recipient, body)
+            return {"id": message["id"], "status": "stored"}
+        config = load_config()
+        if config is None:
+            return {
+                "status": "unavailable",
+                "reason": "Remote sending is disabled for this repository",
+            }
+        kind, session_id = worker.split(":", 1)
+        return enqueue_remote(
+            mailbox, config, SenderContext(kind, session_id, cwd), recipient, body, db=db
+        )
+    except BusError as error:
+        return {"status": "unavailable", "reason": str(error)}

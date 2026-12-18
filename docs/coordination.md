@@ -39,6 +39,12 @@ upgraded clients and relay, including `0006_coordination_availability.sql`.
 Structured availability exchange records the coordinator target automatically.
 See [remote coordination setup](remote-bus.md#optional-project-directions).
 
+To leave from a worker session, run `llm-bus leave PROJECT` or ask the worker
+with `/llm-bus leave PROJECT`. This ends the worker's enrollment, releases its
+ticket and branch claims, and queues a notice for the coordinator. Remote
+notices follow ordinary message policy. If the notice cannot be queued, the
+worker still leaves and the command reports the reason under `departure`.
+
 Workers route questions, approval requests, and manual-action requests through
 their coordinator by default, even without delegated gates or owner decisions.
 The coordinator asks you with the worker's session and ticket/branch context,

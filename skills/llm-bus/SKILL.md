@@ -40,7 +40,8 @@ before the action they govern:
 
 - Before `coordinate`: `core.md` and `coordinator.md`. Before `join`: `core.md`
   and `worker.md`.
-- Before an owner-requested `coordination replace`, `revoke` or `leave`, and
+- Before an owner-requested `coordination replace`, `revoke` or `leave`
+  (including `/llm-bus leave PROJECT`, which runs `llm-bus --format agent leave PROJECT`), and
   before any other owner-requested coordination owner command (`setup`, `amend`,
   `grant`, `target`) when your context holds no current `guidance_files`: load
   `core.md` and `recovery.md`, plus `remote-coordination.md` for a `setup`
